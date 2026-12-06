@@ -1,0 +1,24 @@
+[package]
+name         = "osc-bus-controller"
+version      = "0.1.0"
+edition      = "2024"
+rust-version = "1.92"
+license      = "MIT OR Apache-2.0"
+description  = "The bus engine of an OSC servo bus. It runs one exchange at a time and keeps every protocol deadline itself."
+repository   = "https://github.com/OpenServoCore/osc-bus-controller"
+readme       = "README.md"
+keywords     = ["servo", "bus", "embedded", "no-std"]
+categories   = ["embedded", "no-std", "hardware-support"]
+
+[features]
+# Raw-wire instrument surface (wireop, EdgeCapture, apply_raw): bench tools
+# only. Off = the basic profile a C port targets.
+bench = ["dep:heapless"]
+# The recording fake providers, for the tests of crates built on the engine.
+test-util = []
+
+[dependencies]
+dma-buffers   = "0.1"
+heapless      = { version = "0.9", default-features = false, optional = true }
+osc-protocol  = { version = "0.1", features = ["dma-buffers"] }
+osc-servo-abi = { git = "https://github.com/OpenServoCore/osc-servo-abi", branch = "main" }

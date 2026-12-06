@@ -1,0 +1,16 @@
+# Changelog
+
+## Unreleased
+
+The first release.
+
+- The bus engine `BusController`, which runs one exchange at a time on the servo bus and keeps its reply windows, pacing gaps, rescue pulse and CAL train timing. It frames replies by the break, and tinyboot replies by their sync word.
+- The bus commands `Command`, `TbExpect` and `Outcome`. `Command::BusBaud` sets the bus controller's own rate.
+- The provider traits the engine runs on: `RxRing`, `Deadline`, `TxWire`, `UsartBaud`, `FrameStore` and, with the `bench` feature, `EdgeCapture`, bundled by `Providers`.
+- The engine sends each frame from the bytes of its request, through a `FrameStore` over the buffer the requests are received into.
+- `TxWire::send` takes an `AfterSend` that asks the provider to turn the receiver back on at transmit-complete, so a reply that starts while the main loop is busy is received in full. A CAL train keeps the receiver off between its breaks.
+- `UsartBaud::apply_raw` returns a `Result`, so a provider can refuse a rate its divider cannot produce.
+- `RxRing` gives the byte ring and the mark ring as `dma_buffers::ring::Ring` views, and the framers read them through a `ring::Reader`. A frame's payload is a `ring::Region`.
+- `EdgeCapture::drain_falls` and `drain_rises` append up to `max` ticks to a `heapless::Vec<u16, DRAIN_MAX>` that the caller gives.
+- The `bench` feature, with the instrument surface: raw wire operations and edge capture.
+- The `test-util` feature, with the recording fake providers for the tests of crates built on the engine.
