@@ -1,8 +1,10 @@
 //! osc-bus-controller: the bus engine of an OSC servo bus.
 //!
-//! Grid position (driver-pattern sec 2.6): core-lib row, bus controller
-//! column. Depends on the foundation row only; sans-io, alloc-free, no
-//! statics - multi-instance by construction. The engine schedules the wire
+//! Grid position ([driver-pattern sec 2.6](
+//! https://github.com/OpenServoCore/osc-servo-drivers/blob/main/docs/driver-pattern.md)):
+//! core-lib row, bus controller column. Depends on the foundation row
+//! only; sans-io, alloc-free, no statics - multi-instance by construction.
+//! The engine schedules the wire
 //! (one outstanding command, every protocol deadline runs here, never in
 //! the host). A USB adapter, a simulator and a robot's brain chip run the
 //! same engine over their own providers.
