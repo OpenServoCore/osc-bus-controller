@@ -275,8 +275,11 @@ impl Want {
 #[derive(Copy, Clone)]
 struct Await {
     want: Want,
-    /// The window, ticks.
+    /// The window, ticks, before the allowance per chain slot.
     window: u32,
+    /// The allowance per chain slot still owed, ticks (protocol sec 7). 0
+    /// outside a chain.
+    per_slot: u32,
     /// One starve horizon at the await's rate, ticks: the quiet that
     /// garble behind a completing status paces.
     horizon: u32,
@@ -289,10 +292,23 @@ impl Await {
         matches!(self.want, Want::Stream)
     }
 
+    /// The window once `got` statuses have come. A silent slot's successor
+    /// reclaims one RESPONSE_DEADLINE after it is ready (protocol sec 5),
+    /// so silent slots in a row delay the next status by one each.
+    fn window(self, got: u8) -> u32 {
+        let Want::Count(n) = self.want else {
+            return self.window;
+        };
+        let owed = n.saturating_sub(got) as u32;
+        self.window
+            .saturating_add(owed.saturating_mul(self.per_slot))
+            .min(u32::MAX / 2)
+    }
+
     /// What wire progress pushes the window out by, and what each byte a
     /// cancel leaves behind restarts the quiet by. 0 for a fixed window.
-    fn rearm(self) -> u32 {
-        if self.fixed() { 0 } else { self.window }
+    fn rearm(self, got: u8) -> u32 {
+        if self.fixed() { 0 } else { self.window(got) }
     }
 }
 
@@ -451,12 +467,12 @@ impl<P: Providers> BusController<P> {
         // holds), so a transmitting exchange is owed its replies too.
         // A stream or tinyboot window is fixed: no byte re-arms its drain.
         let drain = match self.state {
-            State::Awaiting(a) => Some((self.deadline_at, a.rearm())),
+            State::Awaiting(a) => Some((self.deadline_at, a.rearm(self.got))),
             State::TbAwaiting { .. } => Some((self.deadline_at, 0)),
             State::Transmitting(plan) => {
                 let tx = self.frame.len as u32 * self.byte_ticks();
                 let owed = match plan {
-                    Plan::Osc(shape) => self.await_for(&shape).map(|a| (a.window, a.rearm())),
+                    Plan::Osc(shape) => self.await_for(&shape).map(|a| (a.window(0), a.rearm(0))),
                     Plan::Tb(tb) => {
                         (!matches!(tb.expect, TbExpect::None)).then_some((tb.window, 0))
                     }
@@ -703,7 +719,7 @@ impl<P: Providers> BusController<P> {
         self.got = 0;
         self.last_written = self.ring.written();
         self.state = State::Awaiting(a);
-        self.arm(self.deadline.now().wrapping_add(a.window));
+        self.arm(self.deadline.now().wrapping_add(a.window(0)));
     }
 
     fn tb_sent(&mut self, tb: TbPlan) {
@@ -892,7 +908,7 @@ impl<P: Providers> BusController<P> {
     /// Wire progress pushes the window out, unless it is fixed.
     fn rearm_window(&mut self, now: u32, a: Await) {
         if !a.fixed() {
-            self.deadline_at = now.wrapping_add(a.window);
+            self.deadline_at = now.wrapping_add(a.window(self.got));
             self.deadline.set(self.deadline_at);
         }
     }
@@ -1043,17 +1059,24 @@ impl<P: Providers> BusController<P> {
     /// The await that follows the TX of `shape`. `None` when it owes no
     /// reply.
     fn await_for(&self, shape: &Shape) -> Option<Await> {
+        let per_slot = match shape.replies {
+            Replies::Chain(_) => {
+                CHAIN_READY_LAG_US.max(self.response_deadline_us as u32) * P::Deadline::TICKS_PER_US
+            }
+            _ => 0,
+        };
         Some(Await {
             want: Want::of(shape.replies)?,
             window: self.window_for(shape),
+            per_slot,
             horizon: self.horizon(),
         })
     }
 
-    /// Full await window: RESPONSE_DEADLINE + the expected reply's wire
-    /// time + margin (+ the ENUM slot draw under Collect, + the slots'
-    /// readiness lag for a chain slot's reclaim, + the flash-stall
-    /// allowance on slow ops). An upper bound for failure detection, not a
+    /// Await window: RESPONSE_DEADLINE + the expected reply's wire time +
+    /// margin (+ the ENUM slot draw under Collect, + the flash-stall
+    /// allowance on slow ops). A chain adds its slots' allowance on top
+    /// (`Await::window`). An upper bound for failure detection, not a
     /// grid.
     fn window_for(&self, plan: &Shape) -> u32 {
         let t = P::Deadline::TICKS_PER_US;
@@ -1064,13 +1087,8 @@ impl<P: Providers> BusController<P> {
         let mut w = self.response_deadline_us as u32 * t
             + plan.reply_footprint as u32 * byte
             + WINDOW_MARGIN_BYTES * byte;
-        match plan.replies {
-            Replies::Collect => w += wire::ENUM_REPLY_SLOTS as u32 * byte,
-            // A silent slot's successor reclaims one RESPONSE_DEADLINE after
-            // it is ready, which can trail the bus controller's window by a
-            // backlog (protocol sec 5).
-            Replies::Chain(_) => w += CHAIN_READY_LAG_US.max(self.response_deadline_us as u32) * t,
-            _ => {}
+        if let Replies::Collect = plan.replies {
+            w += wire::ENUM_REPLY_SLOTS as u32 * byte;
         }
         if plan.slow {
             w += SLOW_OP_EXTRA_US * t;

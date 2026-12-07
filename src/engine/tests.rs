@@ -277,6 +277,67 @@ fn chain_timeout_names_the_missing_slot<const T: u32>() {
 }
 at_both_rates!(chain_timeout_names_the_missing_slot);
 
+fn a_chain_waits_out_a_reclaim_behind_silent_slots<const T: u32>() {
+    let mut r = rig_at::<T>();
+    r.bus
+        .submit_cmd(Command::SetResponseDeadline { us: 10_000 })
+        .unwrap();
+    let _ = expect_done(&mut r);
+    let mut p = [0u8; 16];
+    let ids = [1, 2, 3, 4, 5].map(Id::new);
+    let n = build::gread_uniform(&mut p, 0x0084, 4, &ids).unwrap();
+    exchange(
+        &mut r,
+        Id::BROADCAST,
+        Inst::instruction(Opcode::Gread, 0),
+        &p[..n],
+    );
+    r.ring.frame(&sealed_status(1, ResultCode::Ok, &[0; 4]));
+    assert_eq!(expect_status(&mut r), (0, Id::new(1)));
+
+    // Slots 1 to 3 are silent. Slot 4 reclaims once per silent slot ahead
+    // of it, one RESPONSE_DEADLINE (10 ms) each (protocol sec 5), and
+    // replies one reply gap after the third.
+    r.clock.advance_us(30_012);
+    assert!(r.bus.poll().is_none(), "slot 4 is still owed its reclaims");
+    r.ring
+        .frame(&sealed_status(5, ResultCode::PredecessorSilent, &[0; 4]));
+    assert_eq!(expect_status(&mut r), (1, Id::new(5)));
+
+    // Three slots still owed: RESPONSE_DEADLINE plus 10 reply and 16
+    // margin byte-times of 10 us, plus max(RESPONSE_DEADLINE, 5 ms) per slot
+    // (protocol sec 7).
+    r.clock.advance((10_000 + 26 * 10 + 3 * 10_000) * T - 1);
+    assert!(r.bus.poll().is_none());
+    r.clock.advance(1);
+    let t = expect_done(&mut r);
+    assert_eq!(t.outcome, Outcome::Timeout { slot: 2 });
+    assert_eq!(t.evidence.statuses, 2);
+}
+at_both_rates!(a_chain_waits_out_a_reclaim_behind_silent_slots);
+
+#[test]
+fn a_long_chain_window_stays_inside_the_tick_horizon() {
+    let mut r = rig_at::<429>();
+    r.bus
+        .submit_cmd(Command::SetResponseDeadline { us: u16::MAX })
+        .unwrap();
+    let _ = expect_done(&mut r);
+    let mut p = [0u8; 252];
+    let ids: Vec<Id> = (1..=240).map(Id::new).collect();
+    let n = build::gread_uniform(&mut p, 0x0084, 1, &ids).unwrap();
+    exchange(
+        &mut r,
+        Id::BROADCAST,
+        Inst::instruction(Opcode::Gread, 0),
+        &p[..n],
+    );
+    // 240 slots of 65.5 ms at 429 ticks per us pass half the tick range,
+    // past which the compare reads the window as already over.
+    assert_eq!(r.clock.armed(), Some(u32::MAX / 2));
+    assert!(r.bus.poll().is_none(), "the window is still open");
+}
+
 fn broadcast_enum_collects_until_quiet<const T: u32>() {
     let mut r = rig_at::<T>();
     let mut p = [0u8; 24];
