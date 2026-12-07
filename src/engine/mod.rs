@@ -94,7 +94,8 @@ pub enum Request {
 
 /// Bytes an osc frame's header takes ahead of its payload: `ID LEN INST`.
 pub const OSC_HEAD: usize = 3;
-/// Bytes a tinyboot frame's header takes ahead of its data (link sec 7).
+/// Bytes a tinyboot frame's header takes ahead of its data
+/// (adapter-protocol sec 8.1).
 pub const TB_HEAD: usize = tb_framer::HEADER;
 
 /// Copies the payload of `cmd` into the frame store of `bus` at `at` and
@@ -181,8 +182,8 @@ pub struct WireEvidence {
 }
 
 /// The one record that closes a command. `tick` is raw engine ticks
-/// (`Deadline::TICKS_PER_US` converts); the link layer advertises the rate
-/// once rather than converting per record.
+/// (`Deadline::TICKS_PER_US` converts); the adapter protocol advertises the
+/// rate once rather than converting per record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Terminal {
     pub outcome: Outcome,
@@ -190,9 +191,10 @@ pub struct Terminal {
     pub evidence: WireEvidence,
 }
 
-/// Pulled by the caller until `None`; the link server turns these into pipe
-/// records. Statuses stream before their terminal. Status payloads borrow
-/// the ring zero-copy - consumed before the next call by construction.
+/// Pulled by the caller until `None`; an adapter's protocol server turns
+/// these into response records. Statuses stream before their terminal.
+/// Status payloads borrow the ring zero-copy - consumed before the next
+/// call by construction.
 #[derive(Debug)]
 pub enum Event<'a> {
     Status {
@@ -204,7 +206,8 @@ pub enum Event<'a> {
         inst: Inst,
         payload: Region<'a, u8>,
     },
-    /// A clean tinyboot reply (link sec 7.1); `slot` is its arrival index.
+    /// A clean tinyboot reply (adapter-protocol sec 8.2); `slot` is its
+    /// arrival index.
     TbFrame {
         slot: u8,
         cmd: u8,
@@ -475,8 +478,8 @@ impl<P: Providers> BusController<P> {
         }
     }
 
-    /// Abandon the outstanding op for a new link session (link sec 2): stop
-    /// driving the wire, mid-span if need be, and drop its unconsumed
+    /// Abandon the outstanding op for a new session (adapter-protocol sec 2):
+    /// stop driving the wire, mid-span if need be, and drop its unconsumed
     /// events. The next frame waits until whatever the old exchange still
     /// draws from the bus has landed: the rest of its reply window, then a
     /// starve horizon of silence. A UART left at a non-osc rate returns to
@@ -641,7 +644,8 @@ impl<P: Providers> BusController<P> {
         Ok(())
     }
 
-    /// Seal the tinyboot frame around its data in the store (link sec 7):
+    /// Seal the tinyboot frame around its data in the store
+    /// (adapter-protocol sec 8.1):
     /// `AA 55 cmd 00 addr(3) flags len(2) data crc(2)`, all LE.
     fn start_tb(
         &mut self,
@@ -941,7 +945,7 @@ impl<P: Providers> BusController<P> {
     }
 
     /// The tinyboot await: one fixed window, never re-armed by frames,
-    /// garble or byte progress (link sec 7).
+    /// garble or byte progress (adapter-protocol sec 8.1).
     fn poll_tb_await(&mut self, now: u32, collect: bool) -> Option<Event<'_>> {
         let mut emit = None;
         loop {
@@ -1010,7 +1014,7 @@ impl<P: Providers> BusController<P> {
         // received before its own frame can belong to the reply.
         match plan {
             Plan::Tb(_) => {
-                // tinyboot frames carry no break (link sec 7).
+                // tinyboot frames carry no break (adapter-protocol sec 8.1).
                 self.tb_framer.resync(self.ring.written());
                 self.tx.claim();
             }

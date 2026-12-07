@@ -1,10 +1,10 @@
-//! Instrument raw wire ops: the engine-owned side door behind the link
-//! 0x6x family. Deliberately outside the command pipeline - no Shape
-//! validation (malformed frames are the point), no reply awaits, no sec
-//! 3.4 pacing. What it shares with commands is the wire itself: the same
-//! TxWire provider and drive discipline, the same TC completion routing,
-//! and the one-owner rule - a wire op and a command reject each other as
-//! Busy through the same State machine.
+//! Instrument raw wire ops: the engine-owned side door behind the adapter
+//! protocol's 0x6x family. Deliberately outside the command pipeline - no
+//! Shape validation (malformed frames are the point), no reply awaits, no
+//! protocol sec 3.4 pacing. What it shares with commands is the wire
+//! itself: the same TxWire provider and drive discipline, the same TC
+//! completion routing, and the one-owner rule - a wire op and a command
+//! reject each other as Busy through the same State machine.
 
 use crate::traits::{
     AfterSend, Deadline, FrameStore, Providers, REQUEST_BUFFER_LEN, TxWire, UsartBaud, tick_reached,
@@ -79,7 +79,8 @@ impl<P: Providers> Wire<P> {
 }
 
 impl<P: Providers> BusController<P> {
-    /// The instrument's capture organ, link-layer served (edge drains).
+    /// The instrument's capture organ, served by the adapter protocol (edge
+    /// drains).
     pub fn edges(&mut self) -> &mut P::Edges {
         &mut self.wire.edges
     }
