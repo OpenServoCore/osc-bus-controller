@@ -6,7 +6,9 @@
 //! and the one-owner rule - a wire op and a command reject each other as
 //! Busy through the same State machine.
 
-use crate::traits::{AfterSend, Deadline, FrameStore, Providers, TxWire, UsartBaud, tick_reached};
+use crate::traits::{
+    AfterSend, Deadline, FrameStore, Providers, REQUEST_BUFFER_LEN, TxWire, UsartBaud, tick_reached,
+};
 
 use super::shape::InvalidReason;
 use super::{BusController, MIN_BPS, Span, State, SubmitError};
@@ -99,6 +101,13 @@ impl<P: Providers> BusController<P> {
         Ok(())
     }
 
+    fn in_store(span: Span) -> Result<(), SubmitError> {
+        if span.end() > REQUEST_BUFFER_LEN {
+            return Err(SubmitError::Invalid(InvalidReason::TooLong));
+        }
+        Ok(())
+    }
+
     /// One law break + the `bytes` of the frame store, raw. Completion
     /// surfaces as [`Event::WireDone`](super::Event::WireDone).
     pub fn wire_send(&mut self, bytes: Span) -> Result<(), SubmitError> {
@@ -108,6 +117,7 @@ impl<P: Providers> BusController<P> {
             // send would wedge WireTx, so it is not a legal op.
             return Err(SubmitError::Invalid(InvalidReason::BadPayload));
         }
+        Self::in_store(bytes)?;
         self.wire.bytes = bytes;
         self.wire.mode = Mode::Single;
         self.wire.train = None;
@@ -142,6 +152,7 @@ impl<P: Providers> BusController<P> {
         if announce.len == 0 || gap_us == 0 || breaks == 0 {
             return Err(SubmitError::Invalid(InvalidReason::BadPayload));
         }
+        Self::in_store(announce)?;
         self.wire.bytes = announce;
         self.wire.mode = Mode::Single;
         self.wire.train = Some((breaks, gap_us as u32 * P::Deadline::TICKS_PER_US));
@@ -171,6 +182,7 @@ impl<P: Providers> BusController<P> {
     /// time at every operational baud.
     pub fn wire_burst(&mut self, stream: Span) -> Result<(), SubmitError> {
         self.wire_ready()?;
+        Self::in_store(stream)?;
         let b = self.store.bytes(stream.at..stream.end());
         let mut at = 0usize;
         while at < b.len() {

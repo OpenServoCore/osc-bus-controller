@@ -9,6 +9,7 @@ The first release.
 - The provider traits the engine runs on: `RxRing`, `Deadline`, `TxWire`, `UsartBaud`, `FrameStore` and, with the `bench` feature, `EdgeCapture`, bundled by `Providers`.
 - The engine sends each frame from the bytes of its request, through a `FrameStore` over the buffer the requests are received into.
 - `TxWire::send` takes an `AfterSend` that asks the provider to turn the receiver back on at transmit-complete, so a reply that starts while the main loop is busy is received in full. A CAL train keeps the receiver off between its breaks.
+- `BusController::new` checks at build time that `Deadline::TICKS_PER_US` is from 1 to 429 and that the RX byte ring is longer than the largest frame, 258 bytes.
 - `UsartBaud::apply_raw` returns a `Result`, so a provider can refuse a rate its divider cannot produce.
 - `RxRing` gives the byte ring and the mark ring as `dma_buffers::ring::Ring` views, and the framers read them through a `ring::Reader`. A frame's payload is a `ring::Region`.
 - `EdgeCapture::drain_falls` and `drain_rises` append up to `max` ticks to a `heapless::Vec<u16, DRAIN_MAX>` that the caller gives.
