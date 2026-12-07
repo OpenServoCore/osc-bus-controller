@@ -104,22 +104,33 @@ pub const TB_HEAD: usize = tb_framer::HEADER;
 /// Copies the payload of `cmd` into the frame store of `bus` at `at` and
 /// returns the command as the engine takes it. For a caller whose payload
 /// is not in the store yet (a simulation, a test). `at` is [`TB_HEAD`] or
-/// more, and the bytes from [`TB_HEAD`] ahead of the payload to 2 behind it
-/// hold no frame the engine still sends from ([`BusController::held`]).
-/// A payload that does not fit in the store is not copied, and `submit`
-/// refuses the request.
-pub fn stage<P: Providers>(cmd: Command<'_>, bus: &mut BusController<P>, at: usize) -> Request {
+/// more. A payload that does not fit in the store is not copied, and
+/// `submit` refuses the request.
+///
+/// # Errors
+///
+/// [`SubmitError::Busy`] while the engine is busy, before any byte is
+/// written: the frame it may still send stays as it is.
+pub fn stage<P: Providers>(
+    cmd: Command<'_>,
+    bus: &mut BusController<P>,
+    at: usize,
+) -> Result<Request, SubmitError> {
+    if bus.busy() {
+        return Err(SubmitError::Busy);
+    }
+    // Idle, the engine holds no frame, so any byte of the store is free.
     let mut put = |bytes: &[u8]| {
         let span = Span {
             at,
             len: bytes.len(),
         };
         if span.end() <= REQUEST_BUFFER_LEN {
-            bus.store(at..span.end()).copy_from_slice(bytes);
+            bus.store.bytes(at..span.end()).copy_from_slice(bytes);
         }
         span
     };
-    match cmd {
+    Ok(match cmd {
         Command::Exchange { id, inst, payload } => Request::Exchange {
             id,
             inst,
@@ -155,7 +166,7 @@ pub fn stage<P: Providers>(cmd: Command<'_>, bus: &mut BusController<P>, at: usi
             expect,
             window_us,
         },
-    }
+    })
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -501,14 +512,24 @@ impl<P: Providers> BusController<P> {
     }
 
     /// The bytes at `range` of the frame store, for the caller that parses
-    /// requests where they are. The caller asks only for bytes it owns,
-    /// never for bytes of [`held`](Self::held).
+    /// requests where they are.
+    ///
+    /// # Errors
+    ///
+    /// [`SubmitError::Busy`] when `range` shares a byte with the frame the
+    /// engine still sends from ([`held`](Self::held)).
     ///
     /// # Panics
     ///
     /// Panics if `range` reaches past the store.
-    pub fn store(&mut self, range: Range<usize>) -> &mut [u8] {
-        self.store.bytes(range)
+    pub fn store(&mut self, range: Range<usize>) -> Result<&mut [u8], SubmitError> {
+        if let Some(h) = self.held()
+            && range.start < h.end()
+            && h.at < range.end
+        {
+            return Err(SubmitError::Busy);
+        }
+        Ok(self.store.bytes(range))
     }
 
     /// The bytes of the frame store the engine still sends from: a frame

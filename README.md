@@ -51,8 +51,8 @@ fn ping<P: Providers>(bus: &mut BusController<P>, id: u8) -> Outcome {
         inst: Inst::instruction(Opcode::Ping, 0),
         payload: &[],
     };
-    let req = stage(cmd, bus, TB_HEAD);
-    bus.submit(req).expect("the bus is idle");
+    let req = stage(cmd, bus, TB_HEAD).expect("the bus is idle");
+    bus.submit(req).expect("a valid command");
     loop {
         match bus.poll() {
             Some(Event::Status { payload, .. }) => {
@@ -84,7 +84,7 @@ fn ping<P: Providers>(bus: &mut BusController<P>, id: u8) -> Outcome {
 
 **Reply payloads.** A reply's payload stays in the receive ring, which the DMA keeps writing. `Payload::copy_to` copies it out and then checks that the DMA has not reached it. A payload copied too late gives `Overrun`, and the lost frame counts as a lap in the evidence of `Event::Done`. The payload borrows the engine, so the caller copies or drops it before the next call.
 
-**The frame store.** The engine sends each frame from the bytes of its request, where they already are, and writes the header and the CRC around the payload. `stage` copies a command's payload into the store for a caller whose payload is somewhere else. An adapter receives its USB requests straight into the store, so a request is never copied. `BusController::held` names the bytes the engine still sends from, and the caller does not write over them.
+**The frame store.** The engine sends each frame from the bytes of its request, where they already are, and writes the header and the CRC around the payload. `stage` copies a command's payload into the store for a caller whose payload is somewhere else. An adapter receives its USB requests straight into the store, so a request is never copied. `BusController::held` names the bytes the engine still sends from. `stage` refuses while the engine is busy, and `BusController::store` refuses the held bytes, so no caller writes over a frame on the wire.
 
 **What a receiver must provide.** `RxRing` places every received break at its exact byte in the receive stream. The receiver is off while the bus controller transmits. A UART that reports a break only as an event, with no position in the stream, cannot provide it. A servo may reply 12 µs after a frame ends, so `TxWire::send` turns the receiver back on from the earliest context the chip has, as the `AfterSend::Release` docs describe.
 

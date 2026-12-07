@@ -432,7 +432,7 @@ impl<const T: u32> traits::Providers for TestProviders<T> {
 }
 
 /// Where a test stages bytes in the store: clear of the frame the engine
-/// still sends from, so a submit the engine refuses as busy changes no byte
+/// still sends from, so a wire op the engine refuses as busy changes no byte
 /// on the wire.
 fn stage_at<const T: u32>(bus: &BusController<TestProviders<T>>) -> usize {
     const AT: usize = 16;
@@ -446,7 +446,7 @@ impl<const T: u32> BusController<TestProviders<T>> {
     /// Submits a client command, its payload staged in the store first.
     pub fn submit_cmd(&mut self, cmd: Command<'_>) -> Result<(), SubmitError> {
         let at = stage_at(self);
-        let req = stage(cmd, self, at);
+        let req = stage(cmd, self, at)?;
         self.submit(req)
     }
 
@@ -454,7 +454,9 @@ impl<const T: u32> BusController<TestProviders<T>> {
     #[cfg(feature = "bench")]
     fn put(&mut self, bytes: &[u8]) -> Span {
         let at = stage_at(self);
-        self.store(at..at + bytes.len()).copy_from_slice(bytes);
+        self.store(at..at + bytes.len())
+            .expect("staged clear of the held frame")
+            .copy_from_slice(bytes);
         Span {
             at,
             len: bytes.len(),
