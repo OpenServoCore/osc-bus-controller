@@ -77,11 +77,8 @@ pub enum Command<'a> {
         flags: u8,
         /// The frame's data, at most INFO `max_tb_payload` bytes.
         data: &'a [u8],
-        /// The replies the command draws.
+        /// The replies the command draws, and the window they come in.
         expect: TbExpect,
-        /// The whole reply allowance, one fixed window that nothing
-        /// re-arms. 0 exactly when `expect` is [`TbExpect::None`].
-        window_us: u32,
     },
 }
 
@@ -93,9 +90,27 @@ pub enum TbExpect {
     None,
     /// [`Outcome::Complete`] at the first clean reply, else
     /// [`Outcome::Timeout`] at the window end.
-    One,
+    One {
+        /// The whole reply allowance, one fixed window that nothing
+        /// re-arms.
+        window_us: u32,
+    },
     /// Every clean reply until the window ends, then [`Outcome::Complete`].
-    Collect,
+    Collect {
+        /// The whole reply allowance, one fixed window that nothing
+        /// re-arms.
+        window_us: u32,
+    },
+}
+
+impl TbExpect {
+    /// The reply window, 0 for [`TbExpect::None`].
+    pub const fn window_us(self) -> u32 {
+        match self {
+            TbExpect::None => 0,
+            TbExpect::One { window_us } | TbExpect::Collect { window_us } => window_us,
+        }
+    }
 }
 
 /// How an exchange ended (adapter-protocol sec 7.3).

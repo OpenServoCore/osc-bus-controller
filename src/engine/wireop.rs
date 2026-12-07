@@ -215,11 +215,6 @@ impl<P: InstrumentProviders> BusController<P> {
 }
 
 impl<P: Providers> BusController<P> {
-    /// Current engine tick - the drain reply's unwrap reference.
-    pub fn now(&self) -> u32 {
-        self.deadline.now()
-    }
-
     /// The op's bytes while a frame of them may still be sent.
     pub(super) fn wire_held(&self, phase: Phase) -> Option<Span> {
         matches!(phase, Phase::Tx).then_some(self.wire.bytes)
