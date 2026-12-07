@@ -10,8 +10,8 @@ use osc_servo_abi::baud::BaudRate;
 
 use super::*;
 use crate::testutil::{
-    FakeBaud, FakeDeadline, FakeRing, FakeStore, FakeWire, RING_LEN, TestProviders, WireOp,
-    sealed_status,
+    FakeBaud, FakeDeadline, FakeRing, FakeStore, FakeWire, RING_LEN, STORE_LEN, TestProviders,
+    WireOp, sealed_status,
 };
 
 /// Each named scenario, generic over the fake clock's ticks per us, runs at
@@ -865,7 +865,7 @@ fn a_span_past_the_frame_store_is_refused() {
         inst: Inst::instruction(Opcode::Write, 0),
         payload: &[0; 16],
     };
-    let req = stage(write, &mut r.bus, REQUEST_BUFFER_LEN - 8).unwrap();
+    let req = stage(write, &mut r.bus, STORE_LEN - 8).unwrap();
     assert_eq!(r.bus.submit(req), too_long);
 
     let past = Span {
@@ -2074,6 +2074,65 @@ fn a_port_without_the_instrument_surface_builds_with_every_feature() {
     )
     .unwrap();
     assert_eq!(bus.submit(req), Ok(()));
+}
+
+/// A store shorter than the fakes' own: a range past it is a bug of the
+/// engine.
+struct ShortStore(FakeStore);
+
+impl FrameStore for ShortStore {
+    const LEN: usize = 300;
+
+    fn bytes(&mut self, range: Range<usize>) -> &mut [u8] {
+        assert!(range.end <= Self::LEN, "{range:?} past the store");
+        self.0.bytes(range)
+    }
+}
+
+struct ShortPort;
+
+impl Providers for ShortPort {
+    type Ring = FakeRing;
+    type Deadline = FakeDeadline;
+    type Tx = FakeWire;
+    type Baud = FakeBaud;
+    type Store = ShortStore;
+}
+
+#[test]
+fn the_store_length_bounds_every_frame() {
+    let ring = FakeRing::new();
+    let store = FakeStore::new();
+    let wire = FakeWire::new(&store, &ring);
+    let mut bus = BusController::<ShortPort>::new(
+        ring,
+        FakeDeadline::new(),
+        wire.clone(),
+        FakeBaud::default(),
+        ShortStore(store),
+        BaudRate::B1000000,
+    );
+    let (id, inst) = ping(5);
+    let mut ping_at = |at| {
+        let cmd = Command::Exchange {
+            id,
+            inst,
+            payload: &[],
+        };
+        let req = stage(cmd, &mut bus, at).unwrap();
+        bus.submit(req)
+    };
+    // The CRC of a frame whose payload ends at 299 lands past the store.
+    assert_eq!(
+        ping_at(299),
+        Err(SubmitError::Invalid(InvalidReason::TooLong))
+    );
+    assert!(wire.log().is_empty(), "refused before the wire");
+    assert_eq!(ping_at(298), Ok(()));
+    let WireOp::Send(frame) = &wire.log()[2] else {
+        panic!("expected the frame");
+    };
+    assert_eq!((frame.len(), &frame[..3]), (5, &[0x05, 0x03, 0x10][..]));
 }
 
 #[cfg(feature = "instrument")]
