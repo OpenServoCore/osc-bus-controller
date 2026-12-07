@@ -859,14 +859,14 @@ at_both_rates!(a_cal_gap_shorter_than_a_break_is_refused);
 #[test]
 fn a_span_past_the_frame_store_is_refused() {
     let mut r = rig();
-    let too_long = Err(SubmitError::Invalid(InvalidReason::TooLong));
+    let bad_span = Err(SubmitError::Invalid(InvalidReason::BadSpan));
     let write = Command::Exchange {
         id: Id::new(5),
         inst: Inst::instruction(Opcode::Write, 0),
         payload: &[0; 16],
     };
     let req = stage(write, &mut r.bus, STORE_LEN - 8).unwrap();
-    assert_eq!(r.bus.submit(req), too_long);
+    assert_eq!(r.bus.submit(req), bad_span);
 
     let past = Span {
         at: usize::MAX - 1,
@@ -879,7 +879,7 @@ fn a_span_past_the_frame_store_is_refused() {
         payload: past,
         stream_window_us: None,
     };
-    assert_eq!(r.bus.submit(exchange), too_long);
+    assert_eq!(r.bus.submit(exchange), bad_span);
     let tb = Request::TbExchange {
         cmd: 3,
         addr: 0,
@@ -888,9 +888,39 @@ fn a_span_past_the_frame_store_is_refused() {
         expect: TbExpect::One,
         window_us: 1_000,
     };
-    assert_eq!(r.bus.submit(tb), too_long);
+    assert_eq!(r.bus.submit(tb), bad_span);
     assert!(r.wire.log().is_empty(), "refused before the wire");
     assert!(!r.bus.busy());
+}
+
+#[test]
+fn a_span_with_no_room_for_the_header_is_refused() {
+    let mut r = rig();
+    let bad_span = Err(SubmitError::Invalid(InvalidReason::BadSpan));
+    let (id, inst) = ping(5);
+    let exchange = Request::Exchange {
+        id,
+        inst,
+        payload: Span {
+            at: OSC_HEAD - 1,
+            len: 0,
+        },
+        stream_window_us: None,
+    };
+    assert_eq!(r.bus.submit(exchange), bad_span);
+    let tb = Request::TbExchange {
+        cmd: 3,
+        addr: 0,
+        flags: 0,
+        data: Span {
+            at: TB_HEAD - 1,
+            len: 1,
+        },
+        expect: TbExpect::One,
+        window_us: 1_000,
+    };
+    assert_eq!(r.bus.submit(tb), bad_span);
+    assert!(r.wire.log().is_empty(), "refused before the wire");
 }
 
 #[test]
@@ -1091,7 +1121,7 @@ fn bus_baud_below_the_floor_is_refused() {
     for bps in [0, MIN_BPS - 1] {
         assert_eq!(
             r.bus.submit_cmd(Command::BusBaud { bps }),
-            Err(SubmitError::Invalid(InvalidReason::BadPayload))
+            Err(SubmitError::Invalid(InvalidReason::BadRate))
         );
     }
     assert!(r.baud.applied_raw().is_empty());
@@ -2145,7 +2175,7 @@ fn the_store_length_bounds_every_frame() {
     // The CRC of a frame whose payload ends at 299 lands past the store.
     assert_eq!(
         ping_at(299),
-        Err(SubmitError::Invalid(InvalidReason::TooLong))
+        Err(SubmitError::Invalid(InvalidReason::BadSpan))
     );
     assert!(wire.log().is_empty(), "refused before the wire");
     assert_eq!(ping_at(298), Ok(()));
@@ -2288,7 +2318,7 @@ mod wire {
     #[test]
     fn a_wire_op_span_past_the_frame_store_is_refused() {
         let mut r = rig();
-        let too_long = Err(SubmitError::Invalid(InvalidReason::TooLong));
+        let bad_span = Err(SubmitError::Invalid(InvalidReason::BadSpan));
         for span in [
             Span { at: 2047, len: 10 },
             Span {
@@ -2296,9 +2326,9 @@ mod wire {
                 len: 4,
             },
         ] {
-            assert_eq!(r.bus.wire_send(span), too_long, "{span:?}");
-            assert_eq!(r.bus.wire_burst(span), too_long, "{span:?}");
-            assert_eq!(r.bus.wire_train(span, 400, 3), too_long, "{span:?}");
+            assert_eq!(r.bus.wire_send(span), bad_span, "{span:?}");
+            assert_eq!(r.bus.wire_burst(span), bad_span, "{span:?}");
+            assert_eq!(r.bus.wire_train(span, 400, 3), bad_span, "{span:?}");
         }
         assert!(r.wire.log().is_empty(), "nothing reached the wire");
         assert!(!r.bus.busy());
@@ -2442,7 +2472,7 @@ mod wire {
         for bps in [0, MIN_BPS - 1] {
             assert_eq!(
                 r.bus.wire_baud(bps),
-                Err(SubmitError::Invalid(InvalidReason::BadPayload))
+                Err(SubmitError::Invalid(InvalidReason::BadRate))
             );
         }
         assert!(r.baud.applied_raw().is_empty());

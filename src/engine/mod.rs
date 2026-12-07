@@ -653,7 +653,7 @@ impl<P: Providers> BusController<P> {
             }
             Request::BusBaud { bps } => {
                 if bps < MIN_BPS {
-                    return Err(SubmitError::Invalid(InvalidReason::BadPayload));
+                    return Err(SubmitError::Invalid(InvalidReason::BadRate));
                 }
                 self.set_bps(bps)?;
                 self.finish(Outcome::Complete);
@@ -698,7 +698,7 @@ impl<P: Providers> BusController<P> {
         stream_window_us: Option<u32>,
     ) -> Result<(), SubmitError> {
         if payload.at < OSC_HEAD || payload.end() > Self::STORE_LEN - 2 {
-            return Err(SubmitError::Invalid(InvalidReason::TooLong));
+            return Err(SubmitError::Invalid(InvalidReason::BadSpan));
         }
         let at = payload.at - OSC_HEAD;
         let frame = Span {
@@ -751,7 +751,7 @@ impl<P: Providers> BusController<P> {
         }
         let window = Self::window_ticks(window_us)?;
         if data.at < TB_HEAD || data.end() > Self::STORE_LEN - 2 {
-            return Err(SubmitError::Invalid(InvalidReason::TooLong));
+            return Err(SubmitError::Invalid(InvalidReason::BadSpan));
         }
         let at = data.at - TB_HEAD;
         let frame = Span {

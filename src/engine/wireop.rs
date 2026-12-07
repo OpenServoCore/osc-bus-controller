@@ -93,7 +93,7 @@ impl<P: InstrumentProviders> BusController<P> {
 
     fn in_store(span: Span) -> Result<(), SubmitError> {
         if span.end() > <P::Store as FrameStore>::LEN {
-            return Err(SubmitError::Invalid(InvalidReason::TooLong));
+            return Err(SubmitError::Invalid(InvalidReason::BadSpan));
         }
         Ok(())
     }
@@ -156,7 +156,7 @@ impl<P: InstrumentProviders> BusController<P> {
     pub fn wire_baud(&mut self, bps: u32) -> Result<(), SubmitError> {
         self.wire_ready()?;
         if bps < MIN_BPS {
-            return Err(SubmitError::Invalid(InvalidReason::BadPayload));
+            return Err(SubmitError::Invalid(InvalidReason::BadRate));
         }
         self.baud
             .apply_raw(bps)

@@ -49,8 +49,11 @@ pub enum Command<'a> {
     /// pulse is at that rate.
     Rescue,
     /// The bus controller's own rate in osc mode (SET_BUS,
-    /// adapter-protocol sec 6). The bus controller accepts the osc rates
-    /// only. The servos' own rate is the host's to change first.
+    /// adapter-protocol sec 6). The engine applies any rate from
+    /// [`MIN_BPS`](crate::engine::MIN_BPS) up that the
+    /// [`UsartBaud`](crate::traits::UsartBaud) provider can make; keeping to
+    /// the rates a bus mode defines is the caller's part. The servos' own
+    /// rate is the host's to change first.
     BusBaud {
         /// The rate in bits per second.
         bps: u32,

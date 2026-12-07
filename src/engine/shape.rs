@@ -25,10 +25,16 @@ pub enum InvalidReason {
     /// Payload does not parse for the opcode/flag combination (includes a
     /// unicast CAL: its ack would collide with the train, protocol sec 8.3).
     BadPayload,
-    /// Past the protocol sec 4.1 payload ceiling.
+    /// Past the payload ceiling: protocol sec 4.1 for an OSC frame,
+    /// [`MAX_TB_PAYLOAD`](super::MAX_TB_PAYLOAD) for a tinyboot frame.
     TooLong,
-    /// A rate the [`UsartBaud`](crate::traits::UsartBaud) provider refuses.
+    /// A rate under [`MIN_BPS`](super::MIN_BPS), or one the
+    /// [`UsartBaud`](crate::traits::UsartBaud) provider refuses.
     BadRate,
+    /// A span the frame does not fit around in the frame store: no room for
+    /// the header before it, or it or the CRC after it passes the store's
+    /// end. A raw wire span past the store's end is one too.
+    BadSpan,
 }
 
 impl core::fmt::Display for InvalidReason {
@@ -38,7 +44,8 @@ impl core::fmt::Display for InvalidReason {
             InvalidReason::BadInst => "the instruction byte is not an instruction",
             InvalidReason::BadPayload => "the payload does not fit the instruction",
             InvalidReason::TooLong => "the payload is past the payload ceiling",
-            InvalidReason::BadRate => "the UART cannot make the rate",
+            InvalidReason::BadRate => "the rate is under the floor or the UART cannot make it",
+            InvalidReason::BadSpan => "the frame does not fit in the frame store at the span",
         })
     }
 }
