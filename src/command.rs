@@ -59,11 +59,17 @@ pub enum Command<'a> {
         bps: u32,
     },
     /// The response deadline the bus controller sizes its reply windows
-    /// from (OSC_DEADLINE, adapter-protocol sec 7.5). It matches the servos'
-    /// RESPONSE_DEADLINE register.
+    /// from (OSC_DEADLINE, adapter-protocol sec 7.5), and the flash stall a
+    /// SAVE or FACTORY reply waits for on top of it (protocol sec 8.4). Both
+    /// are what the servos on the bus state.
     SetResponseDeadline {
-        /// The deadline in microseconds.
+        /// The deadline in microseconds. It matches the servos'
+        /// RESPONSE_DEADLINE register.
         us: u16,
+        /// The longest SAVE or FACTORY stall in microseconds,
+        /// [`DEFAULT_FLASH_STALL_US`](crate::engine::DEFAULT_FLASH_STALL_US)
+        /// for the OSC servo.
+        flash_stall_us: u32,
     },
     /// One tinyboot frame, sent with no break (TB_EXCHANGE,
     /// adapter-protocol sec 8.1). The bus controller adds the sync word,

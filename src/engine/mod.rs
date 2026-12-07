@@ -84,7 +84,7 @@ pub enum StagedCommand {
     /// [`Command::BusBaud`].
     BusBaud { bps: u32 },
     /// [`Command::SetResponseDeadline`].
-    SetResponseDeadline { us: u16 },
+    SetResponseDeadline { us: u16, flash_stall_us: u32 },
     /// [`Command::TbExchange`].
     TbExchange {
         cmd: u8,
@@ -332,10 +332,11 @@ const RESCUE_HOLD_US: u32 = 1_000;
 /// Await-window slack beyond deadline + reply frame time, in byte-times -
 /// covers the reply gap and scheduling fuzz at any baud.
 const WINDOW_MARGIN_BYTES: u32 = 16;
-/// SAVE/FACTORY flash-stall allowance (protocol sec 8.4). Measured on a
-/// servo, a SAVE acks 25.7 to 25.9 ms after its request ends and a FACTORY
-/// 30.4 ms, and 50 ms covers both.
-const SLOW_OP_EXTRA_US: u32 = 50_000;
+/// The SAVE / FACTORY flash stall the engine allows for until a
+/// [`Command::SetResponseDeadline`] states one (protocol sec 8.4). Measured
+/// on the OSC servo, a SAVE acks 25.7 to 25.9 ms after its request ends and
+/// a FACTORY 30.4 ms, and 50 ms covers both.
+pub const DEFAULT_FLASH_STALL_US: u32 = 50_000;
 /// How late after a GREAD's end its slots can be ready: the readiness lag
 /// of protocol sec 6, which a bus controller allows for (protocol sec 7).
 pub const CHAIN_READY_LAG_US: u32 = 5_000;
@@ -381,6 +382,7 @@ pub struct BusController<P: Providers> {
     /// The UART's rate; every byte-time derives from it.
     bps: u32,
     response_deadline_us: u16,
+    flash_stall_us: u32,
     /// Enforced-quiet end after garble evidence / a baud change / a
     /// cancel; `None` once reached. Quiet means ring silence (protocol sec 3.4):
     /// bytes received since `quiet_mark` restart it.
@@ -439,6 +441,7 @@ impl<P: Providers> BusController<P> {
             state: State::Idle,
             bps: rate.as_hz(),
             response_deadline_us: DEFAULT_RESPONSE_DEADLINE_US,
+            flash_stall_us: DEFAULT_FLASH_STALL_US,
             pace_until: None,
             quiet_mark: 0,
             rearm: 0,
@@ -469,6 +472,11 @@ impl<P: Providers> BusController<P> {
 
     pub fn response_deadline_us(&self) -> u16 {
         self.response_deadline_us
+    }
+
+    /// The SAVE / FACTORY flash stall the reply windows allow for, us.
+    pub fn flash_stall_us(&self) -> u32 {
+        self.flash_stall_us
     }
 
     /// The bytes at `range` of the frame store, for the caller that parses
@@ -623,7 +631,9 @@ impl<P: Providers> BusController<P> {
             },
             Command::Rescue => StagedCommand::Rescue,
             Command::BusBaud { bps } => StagedCommand::BusBaud { bps },
-            Command::SetResponseDeadline { us } => StagedCommand::SetResponseDeadline { us },
+            Command::SetResponseDeadline { us, flash_stall_us } => {
+                StagedCommand::SetResponseDeadline { us, flash_stall_us }
+            }
             Command::TbExchange {
                 cmd,
                 addr,
@@ -646,8 +656,10 @@ impl<P: Providers> BusController<P> {
         }
         self.evidence = WireEvidence::default();
         match req {
-            StagedCommand::SetResponseDeadline { us } => {
+            StagedCommand::SetResponseDeadline { us, flash_stall_us } => {
+                Self::window_ticks(flash_stall_us)?;
                 self.response_deadline_us = us;
+                self.flash_stall_us = flash_stall_us;
                 self.finish(Outcome::Complete);
             }
             StagedCommand::BusBaud { bps } => {
@@ -1226,7 +1238,7 @@ impl<P: Providers> BusController<P> {
             w += wire::ENUM_REPLY_SLOTS as u32 * byte;
         }
         if plan.slow {
-            w += SLOW_OP_EXTRA_US * t;
+            w += self.flash_stall_us * t;
         }
         w
     }
