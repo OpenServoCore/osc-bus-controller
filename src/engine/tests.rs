@@ -865,7 +865,7 @@ fn a_span_past_the_frame_store_is_refused() {
         inst: Inst::instruction(Opcode::Write, 0),
         payload: &[0; 16],
     };
-    let req = stage(write, &mut r.bus, STORE_LEN - 8).unwrap();
+    let req = r.bus.stage(write, STORE_LEN - 8).unwrap();
     assert_eq!(r.bus.submit(req), bad_span);
 
     let past = Span {
@@ -873,20 +873,18 @@ fn a_span_past_the_frame_store_is_refused() {
         len: 4,
     };
     let (id, inst) = ping(5);
-    let exchange = Request::Exchange {
+    let exchange = StagedCommand::Exchange {
         id,
         inst,
         payload: past,
-        stream_window_us: None,
     };
     assert_eq!(r.bus.submit(exchange), bad_span);
-    let tb = Request::TbExchange {
+    let tb = StagedCommand::TbExchange {
         cmd: 3,
         addr: 0,
         flags: 0,
         data: past,
-        expect: TbExpect::One,
-        window_us: 1_000,
+        expect: TbExpect::One { window_us: 1_000 },
     };
     assert_eq!(r.bus.submit(tb), bad_span);
     assert!(r.wire.log().is_empty(), "refused before the wire");
@@ -898,17 +896,16 @@ fn a_span_with_no_room_for_the_header_is_refused() {
     let mut r = rig();
     let bad_span = Err(SubmitError::Invalid(InvalidReason::BadSpan));
     let (id, inst) = ping(5);
-    let exchange = Request::Exchange {
+    let exchange = StagedCommand::Exchange {
         id,
         inst,
         payload: Span {
             at: OSC_HEAD - 1,
             len: 0,
         },
-        stream_window_us: None,
     };
     assert_eq!(r.bus.submit(exchange), bad_span);
-    let tb = Request::TbExchange {
+    let tb = StagedCommand::TbExchange {
         cmd: 3,
         addr: 0,
         flags: 0,
@@ -916,8 +913,7 @@ fn a_span_with_no_room_for_the_header_is_refused() {
             at: TB_HEAD - 1,
             len: 1,
         },
-        expect: TbExpect::One,
-        window_us: 1_000,
+        expect: TbExpect::One { window_us: 1_000 },
     };
     assert_eq!(r.bus.submit(tb), bad_span);
     assert!(r.wire.log().is_empty(), "refused before the wire");
@@ -1403,7 +1399,6 @@ fn tb_submit<const T: u32>(
     r: &mut Rig<T>,
     data: &[u8],
     expect: TbExpect,
-    window_us: u32,
 ) -> Result<(), SubmitError> {
     r.bus.submit_cmd(Command::TbExchange {
         cmd: 3,
@@ -1411,13 +1406,12 @@ fn tb_submit<const T: u32>(
         flags: 0x01,
         data,
         expect,
-        window_us,
     })
 }
 
 /// Submit a TbExchange and drive its TX out.
-fn tb_exchange<const T: u32>(r: &mut Rig<T>, expect: TbExpect, window_us: u32) {
-    tb_submit(r, &[1, 2, 3], expect, window_us).expect("valid tb exchange");
+fn tb_exchange<const T: u32>(r: &mut Rig<T>, expect: TbExpect) {
+    tb_submit(r, &[1, 2, 3], expect).expect("valid tb exchange");
     r.bus.on_tx_complete();
 }
 
@@ -1454,7 +1448,12 @@ fn expect_tb_frame<const T: u32>(r: &mut Rig<T>) -> (u8, u8, u8, u32, u8, Vec<u8
 #[test]
 fn tb_exchange_sends_the_sealed_frame_with_no_break() {
     let mut r = rig();
-    tb_submit(&mut r, &[0xDE, 0xAD, 0xBE], TbExpect::One, 5_000).unwrap();
+    tb_submit(
+        &mut r,
+        &[0xDE, 0xAD, 0xBE],
+        TbExpect::One { window_us: 5_000 },
+    )
+    .unwrap();
     let mut frame = vec![
         0xAA, 0x55, 3, 0x00, 0x00, 0x04, 0x08, 0x01, 3, 0, 0xDE, 0xAD, 0xBE,
     ];
@@ -1471,7 +1470,7 @@ fn tb_exchange_sends_the_sealed_frame_with_no_break() {
 #[test]
 fn tb_expect_none_is_sent_at_tx_end() {
     let mut r = rig();
-    tb_submit(&mut r, &[1], TbExpect::None, 0).unwrap();
+    tb_submit(&mut r, &[1], TbExpect::None).unwrap();
     assert!(r.bus.poll().is_none(), "in flight until TC");
     r.bus.on_tx_complete();
     assert_eq!(r.wire.log().last(), Some(&WireOp::Release));
@@ -1483,7 +1482,7 @@ fn tb_expect_none_is_sent_at_tx_end() {
 #[test]
 fn tb_expect_one_completes_on_the_first_clean_reply() {
     let mut r = rig();
-    tb_exchange(&mut r, TbExpect::One, 5_000);
+    tb_exchange(&mut r, TbExpect::One { window_us: 5_000 });
     r.ring
         .feed(&tb_wire(3, 2, 0x0008_0400, 0x40, &[9, 8, 7, 6]));
 
@@ -1501,7 +1500,7 @@ fn tb_expect_one_completes_on_the_first_clean_reply() {
 #[test]
 fn a_tinyboot_reply_that_arrives_before_on_tx_complete_completes_the_exchange() {
     let mut r = rig();
-    tb_submit(&mut r, &[1], TbExpect::One, 5_000).unwrap();
+    tb_submit(&mut r, &[1], TbExpect::One { window_us: 5_000 }).unwrap();
     r.wire.complete();
     r.ring.feed(&tb_reply(3, &[9, 8]));
     r.bus.on_tx_complete();
@@ -1512,7 +1511,7 @@ fn a_tinyboot_reply_that_arrives_before_on_tx_complete_completes_the_exchange() 
 
 fn tb_expect_one_times_out_at_the_fixed_window<const T: u32>() {
     let mut r = rig_at::<T>();
-    tb_exchange(&mut r, TbExpect::One, 1_000);
+    tb_exchange(&mut r, TbExpect::One { window_us: 1_000 });
 
     // Garble mid-window: evidence, never a re-arm.
     r.clock.advance_us(600);
@@ -1528,9 +1527,18 @@ fn tb_expect_one_times_out_at_the_fixed_window<const T: u32>() {
 }
 at_both_rates!(tb_expect_one_times_out_at_the_fixed_window);
 
+#[test]
+fn a_zero_tb_window_ends_at_the_frame_end() {
+    let mut r = rig();
+    tb_exchange(&mut r, TbExpect::One { window_us: 0 });
+    assert_eq!(expect_done(&mut r).outcome, Outcome::Timeout { slot: 0 });
+    tb_exchange(&mut r, TbExpect::Collect { window_us: 0 });
+    assert_eq!(expect_done(&mut r).outcome, Outcome::Complete);
+}
+
 fn tb_collect_gathers_every_reply_until_the_window_ends<const T: u32>() {
     let mut r = rig_at::<T>();
-    tb_exchange(&mut r, TbExpect::Collect, 2_000);
+    tb_exchange(&mut r, TbExpect::Collect { window_us: 2_000 });
 
     r.clock.advance_us(300);
     r.ring.feed(&tb_reply(4, &[0xA1; 12]));
@@ -1554,7 +1562,7 @@ at_both_rates!(tb_collect_gathers_every_reply_until_the_window_ends);
 
 fn tb_collect_counts_a_collision_as_garble<const T: u32>() {
     let mut r = rig_at::<T>();
-    tb_exchange(&mut r, TbExpect::Collect, 2_000);
+    tb_exchange(&mut r, TbExpect::Collect { window_us: 2_000 });
 
     // Two 24-byte Select replies 3 byte-times apart, wire-ANDed.
     let a = tb_reply(4, &[0xA1; 12]);
@@ -1578,7 +1586,7 @@ at_both_rates!(tb_collect_counts_a_collision_as_garble);
 
 fn tb_partial_reply_at_the_window_end_folds_into_garble<const T: u32>() {
     let mut r = rig_at::<T>();
-    tb_exchange(&mut r, TbExpect::One, 1_000);
+    tb_exchange(&mut r, TbExpect::One { window_us: 1_000 });
     r.ring.feed(&tb_reply(4, &[1, 2, 3, 4])[..8]);
     assert!(r.bus.poll().is_none(), "a header still landing");
 
@@ -1596,7 +1604,7 @@ fn tb_submit_rejects_bad_bodies() {
     let long = [0u8; MAX_TB_PAYLOAD + 1];
     let bad = |reason| Err(SubmitError::Invalid(reason));
     assert_eq!(
-        tb_submit(&mut r, &long, TbExpect::One, 1_000),
+        tb_submit(&mut r, &long, TbExpect::One { window_us: 1_000 }),
         bad(InvalidReason::TooLong)
     );
     assert_eq!(
@@ -1605,28 +1613,16 @@ fn tb_submit_rejects_bad_bodies() {
             addr: 0x0100_0000,
             flags: 0,
             data: &[],
-            expect: TbExpect::One,
-            window_us: 1_000,
+            expect: TbExpect::One { window_us: 1_000 },
         }),
         bad(InvalidReason::BadPayload),
         "addr over 24 bits"
     );
-    for (expect, window_us) in [
-        (TbExpect::None, 1),
-        (TbExpect::One, 0),
-        (TbExpect::Collect, 0),
-    ] {
-        assert_eq!(
-            tb_submit(&mut r, &[1], expect, window_us),
-            bad(InvalidReason::BadPayload),
-            "{expect:?} with window {window_us}"
-        );
-    }
     assert!(r.wire.log().is_empty(), "refused before the wire");
 
     // The largest legal data goes out whole.
     let max = [0u8; MAX_TB_PAYLOAD];
-    tb_submit(&mut r, &max, TbExpect::None, 0).unwrap();
+    tb_submit(&mut r, &max, TbExpect::None).unwrap();
     match &r.wire.log()[1] {
         WireOp::Send(f) => assert_eq!(f.len(), tb_framer::OVERHEAD + MAX_TB_PAYLOAD),
         other => panic!("expected Send, got {other:?}"),
@@ -1635,7 +1631,7 @@ fn tb_submit_rejects_bad_bodies() {
 
 fn tb_cancel_mid_await_keeps_the_fixed_window_quiet<const T: u32>() {
     let mut r = rig_at::<T>();
-    tb_exchange(&mut r, TbExpect::One, 2_000);
+    tb_exchange(&mut r, TbExpect::One { window_us: 2_000 });
     r.clock.advance_us(500);
     r.bus.cancel();
     assert!(!r.bus.busy());
@@ -1670,14 +1666,14 @@ at_both_rates!(tb_cancel_mid_await_keeps_the_fixed_window_quiet);
 
 fn tb_exchange_waits_out_pacing<const T: u32>() {
     let mut r = rig_at::<T>();
-    tb_exchange(&mut r, TbExpect::One, 5_000);
+    tb_exchange(&mut r, TbExpect::One { window_us: 5_000 });
     r.ring.feed(&[0x01, 0x02]);
     r.ring.feed(&tb_reply(3, &[]));
     let _ = expect_tb_frame(&mut r);
     assert_eq!(expect_done(&mut r).evidence.garble, 2);
 
     r.wire.clear();
-    tb_submit(&mut r, &[1], TbExpect::One, 5_000).unwrap();
+    tb_submit(&mut r, &[1], TbExpect::One { window_us: 5_000 }).unwrap();
     assert!(r.bus.poll().is_none());
     r.clock.advance(640 * T - 1);
     assert!(r.bus.poll().is_none());
@@ -1698,20 +1694,29 @@ const fn max_window_us<const T: u32>() -> u32 {
 fn tb_window_past_the_tick_horizon_is_refused<const T: u32>() {
     let mut r = rig_at::<T>();
     let max = max_window_us::<T>();
-    for expect in [TbExpect::One, TbExpect::Collect] {
+    for expect in [
+        TbExpect::One { window_us: max + 1 },
+        TbExpect::Collect { window_us: max + 1 },
+    ] {
         assert_eq!(
-            tb_submit(&mut r, &[1], expect, max + 1),
+            tb_submit(&mut r, &[1], expect),
             Err(SubmitError::Invalid(InvalidReason::BadPayload)),
             "{expect:?}"
         );
     }
     assert_eq!(
-        tb_submit(&mut r, &[1], TbExpect::One, u32::MAX),
+        tb_submit(
+            &mut r,
+            &[1],
+            TbExpect::One {
+                window_us: u32::MAX
+            }
+        ),
         Err(SubmitError::Invalid(InvalidReason::BadPayload))
     );
     assert!(r.wire.log().is_empty(), "refused before the wire");
 
-    tb_exchange(&mut r, TbExpect::One, max);
+    tb_exchange(&mut r, TbExpect::One { window_us: max });
     r.clock.advance(max * T - 1);
     assert!(r.bus.poll().is_none(), "the window still runs");
     r.clock.advance(1);
@@ -1769,7 +1774,7 @@ fn osc_and_tinyboot_exchanges_alternate_cleanly() {
     osc_round(&mut r, 0x11);
 
     r.wire.clear();
-    tb_exchange(&mut r, TbExpect::One, 5_000);
+    tb_exchange(&mut r, TbExpect::One { window_us: 5_000 });
     assert!(!r.wire.log().contains(&WireOp::Break));
     r.ring.feed(&tb_reply(3, &[0x22]));
     let (slot, cmd, _, _, _, data) = expect_tb_frame(&mut r);
@@ -1792,7 +1797,7 @@ fn stage_while_busy_is_refused_and_leaves_the_frame_on_the_wire() {
         inst,
         payload: &[],
     };
-    let req = stage(first, &mut r.bus, TB_HEAD).unwrap();
+    let req = r.bus.stage(first, TB_HEAD).unwrap();
     r.bus.submit(req).unwrap();
     let held = r.bus.held().expect("frame held");
     let mut p = [0u8; 8];
@@ -1802,10 +1807,7 @@ fn stage_while_busy_is_refused_and_leaves_the_frame_on_the_wire() {
         inst: Inst::instruction(Opcode::Write, 0),
         payload: &p[..n],
     };
-    assert_eq!(
-        stage(next, &mut r.bus, held.at).err(),
-        Some(SubmitError::Busy)
-    );
+    assert_eq!(r.bus.stage(next, held.at).err(), Some(SubmitError::Busy));
     r.wire.complete();
     r.bus.on_tx_complete();
 }
@@ -2005,7 +2007,7 @@ fn an_empty_payload_is_checked_too() {
 #[test]
 fn a_tinyboot_reply_held_across_a_lap_is_an_overrun() {
     let mut r = rig();
-    tb_exchange(&mut r, TbExpect::One, 5_000);
+    tb_exchange(&mut r, TbExpect::One { window_us: 5_000 });
     r.ring.feed(&tb_reply(3, &[0x22, 0x33]));
     let Some(Event::TbFrame { data, .. }) = r.bus.poll() else {
         panic!("expected a tinyboot reply");
@@ -2093,16 +2095,16 @@ fn a_port_without_the_instrument_surface_builds_with_every_feature() {
         BaudRate::B1000000,
     );
     let (id, inst) = ping(5);
-    let req = stage(
-        Command::Exchange {
-            id,
-            inst,
-            payload: &[],
-        },
-        &mut bus,
-        TB_HEAD,
-    )
-    .unwrap();
+    let req = bus
+        .stage(
+            Command::Exchange {
+                id,
+                inst,
+                payload: &[],
+            },
+            TB_HEAD,
+        )
+        .unwrap();
     assert_eq!(bus.submit(req), Ok(()));
 }
 
@@ -2169,7 +2171,7 @@ fn the_store_length_bounds_every_frame() {
             inst,
             payload: &[],
         };
-        let req = stage(cmd, &mut bus, at).unwrap();
+        let req = bus.stage(cmd, at).unwrap();
         bus.submit(req)
     };
     // The CRC of a frame whose payload ends at 299 lands past the store.

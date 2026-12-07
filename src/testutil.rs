@@ -18,7 +18,7 @@ use osc_servo_abi::baud::BaudRate;
 use crate::command::Command;
 #[cfg(feature = "instrument")]
 use crate::engine::Span;
-use crate::engine::{BusController, SubmitError, stage};
+use crate::engine::{BusController, SubmitError};
 use crate::traits;
 
 pub const RING_LEN: usize = 512;
@@ -454,7 +454,7 @@ impl<const T: u32> BusController<TestProviders<T>> {
     /// Submits a client command, its payload staged in the store first.
     pub fn submit_cmd(&mut self, cmd: Command<'_>) -> Result<(), SubmitError> {
         let at = stage_at(self);
-        let req = stage(cmd, self, at)?;
+        let req = self.stage(cmd, at)?;
         self.submit(req)
     }
 

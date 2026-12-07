@@ -37,11 +37,11 @@ use osc_servo_abi::baud::BaudRate;
 let mut bus = BusController::<MyProviders>::new(ring, deadline, tx, baud, store, BaudRate::B1000000);
 ```
 
-The chip's transmit-complete interrupt calls `bus.on_tx_complete()`, and its compare interrupt calls `bus.on_deadline()`. The port keeps the engine where both the interrupts and the main loop reach it, and masks those two interrupts during each main-loop call on it, such as one `submit` or one `poll`. The example below holds the engine for the whole exchange, as a test or a simulation can. On a chip, each of its calls runs under the mask. The main loop puts a command's payload into the frame store with `stage`, submits it and polls for its events. `TB_HEAD` is the smallest offset in the store that leaves room for the header of any frame:
+The chip's transmit-complete interrupt calls `bus.on_tx_complete()`, and its compare interrupt calls `bus.on_deadline()`. The port keeps the engine where both the interrupts and the main loop reach it, and masks those two interrupts during each main-loop call on it, such as one `submit` or one `poll`. The example below holds the engine for the whole exchange, as a test or a simulation can. On a chip, each of its calls runs under the mask. The main loop puts a command's payload into the frame store with `BusController::stage`, submits it and polls for its events. `TB_HEAD` is the smallest offset in the store that leaves room for the header of any frame:
 
 ```rust
 use osc_bus_controller::command::{Command, Outcome};
-use osc_bus_controller::engine::{BusController, Event, TB_HEAD, stage};
+use osc_bus_controller::engine::{BusController, Event, TB_HEAD};
 use osc_bus_controller::traits::Providers;
 use osc_protocol::wire::{Id, Inst, Opcode};
 
@@ -51,7 +51,7 @@ fn ping<P: Providers>(bus: &mut BusController<P>, id: u8) -> Outcome {
         inst: Inst::instruction(Opcode::Ping, 0),
         payload: &[],
     };
-    let req = stage(cmd, bus, TB_HEAD).expect("the bus is idle");
+    let req = bus.stage(cmd, TB_HEAD).expect("the bus is idle");
     bus.submit(req).expect("a valid command");
     loop {
         match bus.poll() {
@@ -84,7 +84,7 @@ fn ping<P: Providers>(bus: &mut BusController<P>, id: u8) -> Outcome {
 
 **Reply payloads.** A reply's payload stays in the receive ring, which the DMA keeps writing. `Payload::copy_to` copies it out and then checks that the DMA has not reached it. A payload copied too late gives `Overrun`, and the lost frame counts as a lap in the evidence of `Event::Done`. The payload borrows the engine, so the caller copies or drops it before the next call.
 
-**The frame store.** The engine sends each frame from the bytes of its request, where they already are, and writes the header and the CRC around the payload. `stage` copies a command's payload into the store for a caller whose payload is somewhere else. An adapter receives its USB requests straight into the store, so a request is never copied. `BusController::held` names the bytes the engine still sends from. `stage` refuses while the engine is busy, and `BusController::store` refuses the held bytes, so no caller writes over a frame on the wire.
+**The frame store.** The engine sends each frame from the bytes of its request, where they already are, and writes the header and the CRC around the payload. `BusController::stage` copies a command's payload into the store for a caller whose payload is somewhere else, and returns the `StagedCommand` that `submit` takes. An adapter receives its USB requests straight into the store, so a request is never copied. `BusController::held` names the bytes the engine still sends from. `stage` refuses while the engine is busy, and `BusController::store` refuses the held bytes, so no caller writes over a frame on the wire.
 
 **What a receiver must provide.** `RxRing` places every received break at its exact byte in the receive stream. The receiver is off while the bus controller transmits. A UART that reports a break only as an event, with no position in the stream, cannot provide it. A servo may reply 12 µs after a frame ends, so `TxWire::send` turns the receiver back on from the earliest context the chip has, as the `AfterSend::Release` docs describe.
 

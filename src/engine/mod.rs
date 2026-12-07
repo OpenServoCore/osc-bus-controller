@@ -3,7 +3,7 @@
 //! pacing, the CAL train grid, the rescue pulse) executes here, never
 //! client-side.
 //!
-//! Sans-io surface: `submit` accepts one [`Request`], whose bytes are already
+//! Sans-io surface: `submit` accepts one [`StagedCommand`], whose bytes are already
 //! in the [`FrameStore`] where the frame is sent from. The chip (or a
 //! simulation) calls `poll` freely plus `on_tx_complete`/`on_deadline` from
 //! its ISRs,
@@ -69,29 +69,29 @@ impl Span {
 /// them) and the CRC in the two behind it, and sends the frame from there.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum Request {
-    /// [`Command::Exchange`], or [`Command::ExchangeStream`] with its
-    /// window.
-    Exchange {
+pub enum StagedCommand {
+    /// [`Command::Exchange`].
+    Exchange { id: Id, inst: Inst, payload: Span },
+    /// [`Command::ExchangeStream`].
+    ExchangeStream {
         id: Id,
         inst: Inst,
         payload: Span,
-        stream_window_us: Option<u32>,
+        window_us: u32,
     },
+    /// [`Command::Rescue`].
     Rescue,
-    BusBaud {
-        bps: u32,
-    },
-    SetResponseDeadline {
-        us: u16,
-    },
+    /// [`Command::BusBaud`].
+    BusBaud { bps: u32 },
+    /// [`Command::SetResponseDeadline`].
+    SetResponseDeadline { us: u16 },
+    /// [`Command::TbExchange`].
     TbExchange {
         cmd: u8,
         addr: u32,
         flags: u8,
         data: Span,
         expect: TbExpect,
-        window_us: u32,
     },
 }
 
@@ -100,74 +100,6 @@ pub const OSC_HEAD: usize = 3;
 /// Bytes a tinyboot frame's header takes ahead of its data
 /// (adapter-protocol sec 8.1).
 pub const TB_HEAD: usize = tb_framer::HEADER;
-
-/// Copies the payload of `cmd` into the frame store of `bus` at `at` and
-/// returns the command as the engine takes it. For a caller whose payload
-/// is not in the store yet (a simulation, a test). `at` is [`TB_HEAD`] or
-/// more. A payload that does not fit in the store is not copied, and
-/// `submit` refuses the request.
-///
-/// # Errors
-///
-/// [`SubmitError::Busy`] while the engine is busy, before any byte is
-/// written: the frame it may still send stays as it is.
-pub fn stage<P: Providers>(
-    cmd: Command<'_>,
-    bus: &mut BusController<P>,
-    at: usize,
-) -> Result<Request, SubmitError> {
-    if bus.busy() {
-        return Err(SubmitError::Busy);
-    }
-    // Idle, the engine holds no frame, so any byte of the store is free.
-    let mut put = |bytes: &[u8]| {
-        let span = Span {
-            at,
-            len: bytes.len(),
-        };
-        if span.end() <= <P::Store as FrameStore>::LEN {
-            bus.store.bytes(at..span.end()).copy_from_slice(bytes);
-        }
-        span
-    };
-    Ok(match cmd {
-        Command::Exchange { id, inst, payload } => Request::Exchange {
-            id,
-            inst,
-            payload: put(payload),
-            stream_window_us: None,
-        },
-        Command::ExchangeStream {
-            id,
-            inst,
-            payload,
-            window_us,
-        } => Request::Exchange {
-            id,
-            inst,
-            payload: put(payload),
-            stream_window_us: Some(window_us),
-        },
-        Command::Rescue => Request::Rescue,
-        Command::BusBaud { bps } => Request::BusBaud { bps },
-        Command::SetResponseDeadline { us } => Request::SetResponseDeadline { us },
-        Command::TbExchange {
-            cmd,
-            addr,
-            flags,
-            data,
-            expect,
-            window_us,
-        } => Request::TbExchange {
-            cmd,
-            addr,
-            flags,
-            data: put(data),
-            expect,
-            window_us,
-        },
-    })
-}
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -524,6 +456,12 @@ impl<P: Providers> BusController<P> {
         !matches!(self.state, State::Idle) || self.pending_done.is_some() || self.wire.busy()
     }
 
+    /// The current engine tick, in the tick domain of every terminal and
+    /// wire release.
+    pub fn now(&self) -> u32 {
+        self.deadline.now()
+    }
+
     /// The UART's rate, raw bps (off-catalog rates included).
     pub fn bps(&self) -> u32 {
         self.bps
@@ -641,24 +579,85 @@ impl<P: Providers> BusController<P> {
         self.pace();
     }
 
-    pub fn submit(&mut self, req: Request) -> Result<(), SubmitError> {
+    /// Copies the payload of `cmd` into the frame store at `at` and returns
+    /// the command as the engine takes it. For a caller whose payload is not
+    /// in the store yet (a simulation, a test). `at` is [`TB_HEAD`] or more.
+    /// A payload that does not fit in the store is not copied, and `submit`
+    /// refuses the command.
+    ///
+    /// # Errors
+    ///
+    /// [`SubmitError::Busy`] while the engine is busy, before any byte is
+    /// written: the frame it may still send stays as it is.
+    pub fn stage(&mut self, cmd: Command<'_>, at: usize) -> Result<StagedCommand, SubmitError> {
+        if self.busy() {
+            return Err(SubmitError::Busy);
+        }
+        // Idle, the engine holds no frame, so any byte of the store is free.
+        let mut put = |bytes: &[u8]| {
+            let span = Span {
+                at,
+                len: bytes.len(),
+            };
+            if span.end() <= Self::STORE_LEN {
+                self.store.bytes(at..span.end()).copy_from_slice(bytes);
+            }
+            span
+        };
+        Ok(match cmd {
+            Command::Exchange { id, inst, payload } => StagedCommand::Exchange {
+                id,
+                inst,
+                payload: put(payload),
+            },
+            Command::ExchangeStream {
+                id,
+                inst,
+                payload,
+                window_us,
+            } => StagedCommand::ExchangeStream {
+                id,
+                inst,
+                payload: put(payload),
+                window_us,
+            },
+            Command::Rescue => StagedCommand::Rescue,
+            Command::BusBaud { bps } => StagedCommand::BusBaud { bps },
+            Command::SetResponseDeadline { us } => StagedCommand::SetResponseDeadline { us },
+            Command::TbExchange {
+                cmd,
+                addr,
+                flags,
+                data,
+                expect,
+            } => StagedCommand::TbExchange {
+                cmd,
+                addr,
+                flags,
+                data: put(data),
+                expect,
+            },
+        })
+    }
+
+    pub fn submit(&mut self, req: StagedCommand) -> Result<(), SubmitError> {
         if self.busy() {
             return Err(SubmitError::Busy);
         }
         self.evidence = WireEvidence::default();
         match req {
-            Request::SetResponseDeadline { us } => {
+            StagedCommand::SetResponseDeadline { us } => {
                 self.response_deadline_us = us;
                 self.finish(Outcome::Complete);
             }
-            Request::BusBaud { bps } => {
+            StagedCommand::BusBaud { bps } => {
                 if bps < MIN_BPS {
                     return Err(SubmitError::Invalid(InvalidReason::BadRate));
                 }
                 self.set_bps(bps)?;
                 self.finish(Outcome::Complete);
             }
-            Request::Rescue => {
+            StagedCommand::Rescue => {
                 self.tx.claim();
                 self.tx.hold_low();
                 self.state = State::RescueHold;
@@ -668,23 +667,25 @@ impl<P: Providers> BusController<P> {
                         .wrapping_add(RESCUE_HOLD_US * P::Deadline::TICKS_PER_US),
                 );
             }
-            Request::Exchange {
+            StagedCommand::Exchange { id, inst, payload } => {
+                self.start_exchange(id, inst, payload, None)?;
+            }
+            StagedCommand::ExchangeStream {
                 id,
                 inst,
                 payload,
-                stream_window_us,
+                window_us,
             } => {
-                self.start_exchange(id, inst, payload, stream_window_us)?;
+                self.start_exchange(id, inst, payload, Some(window_us))?;
             }
-            Request::TbExchange {
+            StagedCommand::TbExchange {
                 cmd,
                 addr,
                 flags,
                 data,
                 expect,
-                window_us,
             } => {
-                self.start_tb(cmd, addr, flags, data, expect, window_us)?;
+                self.start_tb(cmd, addr, flags, data, expect)?;
             }
         }
         Ok(())
@@ -741,15 +742,14 @@ impl<P: Providers> BusController<P> {
         flags: u8,
         data: Span,
         expect: TbExpect,
-        window_us: u32,
     ) -> Result<(), SubmitError> {
         if data.len > MAX_TB_PAYLOAD {
             return Err(SubmitError::Invalid(InvalidReason::TooLong));
         }
-        if addr > 0xFF_FFFF || (matches!(expect, TbExpect::None) != (window_us == 0)) {
+        if addr > 0xFF_FFFF {
             return Err(SubmitError::Invalid(InvalidReason::BadPayload));
         }
-        let window = Self::window_ticks(window_us)?;
+        let window = Self::window_ticks(expect.window_us())?;
         if data.at < TB_HEAD || data.end() > Self::STORE_LEN - 2 {
             return Err(SubmitError::Invalid(InvalidReason::BadSpan));
         }
@@ -844,8 +844,8 @@ impl<P: Providers> BusController<P> {
         self.tx.release();
         let collect = match tb.expect {
             TbExpect::None => return self.finish(Outcome::Sent),
-            TbExpect::One => false,
-            TbExpect::Collect => true,
+            TbExpect::One { .. } => false,
+            TbExpect::Collect { .. } => true,
         };
         self.got = 0;
         self.state = State::TbAwaiting { collect };
@@ -882,6 +882,7 @@ impl<P: Providers> BusController<P> {
 
     /// Advance the engine from ring + clock state; at most one event per
     /// call, so callers loop until `None`. Callable at any frequency.
+    #[must_use = "a dropped event is lost, a terminal with it"]
     pub fn poll(&mut self) -> Option<Event<'_, P::Ring>> {
         if let Some(done) = self.pending_done.take() {
             return Some(Event::Done(done));
