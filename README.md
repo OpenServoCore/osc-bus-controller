@@ -73,7 +73,7 @@ fn ping<P: Providers>(bus: &mut BusController<P>, id: u8) -> Outcome {
 
 | Feature | Default | What it adds |
 |---|---|---|
-| `bench` | off | The instrument surface for bench tools: raw wire operations and wire-edge capture, with the `EdgeCapture` provider. |
+| `instrument` | off | The instrument surface for bench tools: raw wire operations and wire-edge capture, on an engine whose providers implement `InstrumentProviders` with an `EdgeCapture`. A port that implements `Providers` only builds with the feature on or off. |
 | `test-util` | off | Recording fake providers, for the tests of crates built on the engine. |
 
 ## Concepts
@@ -107,11 +107,11 @@ There is no separate contributing guide. CI runs these checks on every pull requ
 cargo fmt --all -- --check
 cargo clippy --all-targets --all-features -- -D warnings
 cargo test
-cargo test --features bench
-RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --features bench
+cargo test --features instrument
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --features instrument
 ```
 
-CI also runs clippy without features, the tests with `bench` on Rust 1.92, and the tests with `bench` under Miri (`cargo +nightly miri test --features bench`).
+CI also runs clippy without features, the tests with `instrument` on Rust 1.92, and the tests with `instrument` under Miri (`cargo +nightly miri test --features instrument`).
 
 ## License
 

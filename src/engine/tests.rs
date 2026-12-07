@@ -2037,7 +2037,46 @@ fn a_pump_copies_each_payload_once_and_builds_nothing_on_an_overrun() {
     );
 }
 
-#[cfg(feature = "bench")]
+/// A port written without the instrument surface: it implements
+/// [`Providers`] only, and it builds whatever features the graph turns on.
+struct PlainPort;
+
+impl Providers for PlainPort {
+    type Ring = FakeRing;
+    type Deadline = FakeDeadline;
+    type Tx = FakeWire;
+    type Baud = FakeBaud;
+    type Store = FakeStore;
+}
+
+#[test]
+fn a_port_without_the_instrument_surface_builds_with_every_feature() {
+    let ring = FakeRing::new();
+    let store = FakeStore::new();
+    let wire = FakeWire::new(&store, &ring);
+    let mut bus = BusController::<PlainPort>::new(
+        ring,
+        FakeDeadline::new(),
+        wire,
+        FakeBaud::default(),
+        store,
+        BaudRate::B1000000,
+    );
+    let (id, inst) = ping(5);
+    let req = stage(
+        Command::Exchange {
+            id,
+            inst,
+            payload: &[],
+        },
+        &mut bus,
+        TB_HEAD,
+    )
+    .unwrap();
+    assert_eq!(bus.submit(req), Ok(()));
+}
+
+#[cfg(feature = "instrument")]
 mod wire {
     use super::*;
 

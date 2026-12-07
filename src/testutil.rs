@@ -16,7 +16,7 @@ use osc_protocol::wire::{Id, Inst, ResultCode};
 use osc_servo_abi::baud::BaudRate;
 
 use crate::command::Command;
-#[cfg(feature = "bench")]
+#[cfg(feature = "instrument")]
 use crate::engine::Span;
 use crate::engine::{BusController, SubmitError, stage};
 use crate::traits::{self, REQUEST_BUFFER_LEN};
@@ -427,8 +427,11 @@ impl<const T: u32> traits::Providers for TestProviders<T> {
     type Tx = FakeWire;
     type Baud = FakeBaud;
     type Store = FakeStore;
-    #[cfg(feature = "bench")]
-    type Edges = bench::FakeEdges;
+}
+
+#[cfg(feature = "instrument")]
+impl<const T: u32> traits::InstrumentProviders for TestProviders<T> {
+    type Edges = instrument::FakeEdges;
 }
 
 /// Where a test stages bytes in the store: clear of the frame the engine
@@ -451,7 +454,7 @@ impl<const T: u32> BusController<TestProviders<T>> {
     }
 
     /// Puts `bytes` in the store and returns where.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "instrument")]
     fn put(&mut self, bytes: &[u8]) -> Span {
         let at = stage_at(self);
         self.store(at..at + bytes.len())
@@ -463,19 +466,19 @@ impl<const T: u32> BusController<TestProviders<T>> {
         }
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "instrument")]
     pub fn wire_send_bytes(&mut self, bytes: &[u8]) -> Result<(), SubmitError> {
         let span = self.put(bytes);
         self.wire_send(span)
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "instrument")]
     pub fn wire_burst_bytes(&mut self, stream: &[u8]) -> Result<(), SubmitError> {
         let span = self.put(stream);
         self.wire_burst(span)
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "instrument")]
     pub fn wire_train_bytes(
         &mut self,
         announce: &[u8],
@@ -495,63 +498,76 @@ pub fn sealed_status(id: u8, result: ResultCode, payload: &[u8]) -> Vec<u8> {
 }
 
 /// The instrument side of the fakes.
-#[cfg(feature = "bench")]
-pub mod bench {
+#[cfg(feature = "instrument")]
+pub mod instrument {
+    use std::cell::RefCell;
     use std::vec::Vec;
 
     use super::traits;
-    use crate::traits::DRAIN_MAX;
 
-    /// Preloadable edge-capture fake, reached through `BusController::edges`:
-    /// tests stage ticks, drains pop in order.
     #[derive(Default)]
-    pub struct FakeEdges {
+    struct Captures {
         falls: Vec<u16>,
         rises: Vec<u16>,
         overflow: bool,
         resets: u32,
     }
 
+    std::thread_local! {
+        static CAPTURES: RefCell<Captures> = RefCell::default();
+    }
+
+    /// Preloadable edge-capture fake, reached through `BusController::edges`:
+    /// tests stage ticks, drains pop in order. A handle: every handle on a
+    /// thread shares one set of captures, as every handle on a chip shares
+    /// its capture rings.
+    #[derive(Default)]
+    pub struct FakeEdges;
+
     impl FakeEdges {
         pub fn stage(&mut self, falls: &[u16], rises: &[u16]) {
-            self.falls.extend_from_slice(falls);
-            self.rises.extend_from_slice(rises);
+            CAPTURES.with_borrow_mut(|c| {
+                c.falls.extend_from_slice(falls);
+                c.rises.extend_from_slice(rises);
+            });
         }
 
         pub fn set_overflow(&mut self) {
-            self.overflow = true;
+            CAPTURES.with_borrow_mut(|c| c.overflow = true);
         }
 
         pub fn resets(&self) -> u32 {
-            self.resets
+            CAPTURES.with_borrow(|c| c.resets)
         }
     }
 
-    fn pop(staged: &mut Vec<u16>, out: &mut heapless::Vec<u16, DRAIN_MAX>, max: usize) {
-        let n = max.min(out.capacity() - out.len()).min(staged.len());
-        if out.extend_from_slice(&staged[..n]).is_ok() {
-            staged.drain(..n);
-        }
+    fn pop(staged: &mut Vec<u16>, out: &mut [u16]) -> usize {
+        let n = out.len().min(staged.len());
+        out[..n].copy_from_slice(&staged[..n]);
+        staged.drain(..n);
+        n
     }
 
     impl traits::EdgeCapture for FakeEdges {
-        fn drain_falls(&mut self, out: &mut heapless::Vec<u16, DRAIN_MAX>, max: usize) {
-            pop(&mut self.falls, out, max);
+        fn drain_falls(&mut self, out: &mut [u16]) -> usize {
+            CAPTURES.with_borrow_mut(|c| pop(&mut c.falls, out))
         }
 
-        fn drain_rises(&mut self, out: &mut heapless::Vec<u16, DRAIN_MAX>, max: usize) {
-            pop(&mut self.rises, out, max);
+        fn drain_rises(&mut self, out: &mut [u16]) -> usize {
+            CAPTURES.with_borrow_mut(|c| pop(&mut c.rises, out))
         }
 
         fn overflow(&self) -> bool {
-            self.overflow
+            CAPTURES.with_borrow(|c| c.overflow)
         }
 
         fn reset(&mut self) {
-            self.falls.clear();
-            self.rises.clear();
-            self.overflow = false;
-            self.resets += 1;
+            CAPTURES.with_borrow_mut(|c| {
+                c.falls.clear();
+                c.rises.clear();
+                c.overflow = false;
+                c.resets += 1;
+            });
         }
     }
 }

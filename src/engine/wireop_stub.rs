@@ -1,22 +1,20 @@
-//! `wireop` without the `bench` feature: the names the engine calls, every
-//! body a no-op, so the engine's call sites carry no cfg.
-
-use core::marker::PhantomData;
+//! `wireop` without the `instrument` feature: the names the engine calls,
+//! every body a no-op, so the engine's call sites carry no cfg.
 
 use crate::traits::Providers;
 
 use super::{BusController, Span};
 
-pub(super) struct Wire<P>(PhantomData<P>);
+pub(super) struct Wire;
 
-/// No wire op exists without `bench`, so the engine never enters
+/// No wire op exists without `instrument`, so the engine never enters
 /// `State::Wire`.
 #[derive(Clone, Copy)]
 pub(super) enum Phase {}
 
-impl<P: Providers> Wire<P> {
+impl Wire {
     pub(super) fn new() -> Self {
-        Self(PhantomData)
+        Self
     }
 
     pub(super) fn busy(&self) -> bool {
