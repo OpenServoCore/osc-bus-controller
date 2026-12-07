@@ -20,6 +20,8 @@ use osc_protocol::wire::{self, Id, Inst};
 /// One CRC-clean frame view over the ring.
 #[derive(Debug)]
 pub struct Frame {
+    /// The running count of the frame's anchor byte.
+    pub at: u32,
     pub id: Id,
     pub inst: Inst,
     pub payload: Region<'static, u8>,
@@ -98,8 +100,14 @@ impl<A: RingArray<Item = u8>, M: RingArray<Item = u32>> Framer<A, M> {
         self.marks.advance(1);
         if let Probe::Clean { id, inst, len } = verdict {
             let payload = ring.region(at + Header::SIZE, wire::payload_len(len) as usize);
+            let at = self.rx.pos();
             self.rx.advance(wire::footprint(len) as u32);
-            return Step::Frame(Frame { id, inst, payload });
+            return Step::Frame(Frame {
+                at,
+                id,
+                inst,
+                payload,
+            });
         }
         // Dead, or a claim that a later mark lands inside: the walk
         // restarts at that mark. A dead break stays spent; a plausible

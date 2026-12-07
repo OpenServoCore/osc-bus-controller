@@ -11,7 +11,7 @@ The first release.
 - `TxWire::send` takes an `AfterSend` that asks the provider to turn the receiver back on at transmit-complete, so a reply that starts while the main loop is busy is received in full. A CAL train keeps the receiver off between its breaks.
 - `BusController::new` checks at build time that `Deadline::TICKS_PER_US` is from 1 to 429 and that the RX byte ring is longer than the largest frame, 258 bytes.
 - `UsartBaud::apply_raw` returns a `Result`, so a provider can refuse a rate its divider cannot produce.
-- `RxRing` gives the byte ring and the mark ring as `dma_buffers::ring::Ring` views, and the framers read them through a `ring::Reader`. A frame's payload is a `ring::Region`.
+- `RxRing` gives the byte ring and the mark ring as `dma_buffers::ring::Ring` views, and the framers read them through a `ring::Reader`. A reply's payload is a `Payload` that stays in the ring and gives out no slice of it: `copy_to` copies it out and returns `Overrun` when the DMA reached it first.
 - `EdgeCapture::drain_falls` and `drain_rises` append up to `max` ticks to a `heapless::Vec<u16, DRAIN_MAX>` that the caller gives.
 - The `bench` feature, with the instrument surface: raw wire operations and edge capture.
 - The `test-util` feature, with the recording fake providers for the tests of crates built on the engine.

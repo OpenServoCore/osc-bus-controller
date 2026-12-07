@@ -33,6 +33,8 @@ pub fn tb_crc(mut crc: u16, bytes: &[u8]) -> u16 {
 /// One CRC-clean, non-request frame view over the ring.
 #[derive(Debug)]
 pub struct TbFrame {
+    /// The running count of the frame's first sync byte.
+    pub at: u32,
     pub cmd: u8,
     pub status: u8,
     pub addr: u32,
@@ -126,8 +128,10 @@ impl<A: RingArray<Item = u8>> TbFramer<A> {
         }
         let [a0, a1, a2] = ring.array(at + 4);
         let data = ring.region(at + HEADER, len);
+        let at = self.rx.pos();
         self.rx.advance(footprint as u32);
         TbStep::Frame(TbFrame {
+            at,
             cmd: byte(2),
             status,
             addr: u32::from_le_bytes([a0, a1, a2, 0]),

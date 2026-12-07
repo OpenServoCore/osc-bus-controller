@@ -13,13 +13,15 @@
 //! `now()` in `poll`, so the hardware compare is just a wake.
 
 pub mod framer;
+mod payload;
 pub mod shape;
 pub mod tb_framer;
 
 #[cfg(test)]
 mod tests;
 
-use dma_buffers::ring::{Region, RingArray};
+use dma_buffers::ring::RingArray;
+use osc_protocol::frame::Header;
 use osc_protocol::tel;
 use osc_protocol::wire::{self, Id, Inst};
 use osc_servo_abi::baud::BaudRate;
@@ -41,6 +43,7 @@ use shape::{InvalidReason, Replies, Shape};
 use tb_framer::{TbFramer, TbStep};
 
 pub use framer::Frame;
+pub use payload::{Overrun, Payload};
 
 /// The byte ring and the mark ring of the providers `P`.
 type RxBytes<P> = <<P as Providers>::Ring as RxRing>::Bytes;
@@ -193,10 +196,13 @@ pub struct Terminal {
 
 /// Pulled by the caller until `None`; an adapter's protocol server turns
 /// these into response records. Statuses stream before their terminal.
-/// Status payloads borrow the ring zero-copy - consumed before the next
-/// call by construction.
-#[derive(Debug)]
-pub enum Event<'a> {
+///
+/// A reply's payload stays in the receive ring as a [`Payload`], which the
+/// caller copies out before its next call to the engine. The engine reads a
+/// frame's header and CRC in the ring too, before the event. A payload copy
+/// that succeeds also proves that those bytes were intact. The event of a
+/// payload that is not copied has no such check.
+pub enum Event<'a, R: RxRing> {
     Status {
         /// GREAD list position; 0 for unicast; arrival order under Collect.
         /// For TEL burst frames a wrapping arrival index - the payload's
@@ -204,7 +210,7 @@ pub enum Event<'a> {
         slot: u8,
         id: Id,
         inst: Inst,
-        payload: Region<'a, u8>,
+        payload: Payload<'a, R>,
     },
     /// A clean tinyboot reply (adapter-protocol sec 8.2); `slot` is its
     /// arrival index.
@@ -214,7 +220,7 @@ pub enum Event<'a> {
         status: u8,
         addr: u32,
         flags: u8,
-        data: Region<'a, u8>,
+        data: Payload<'a, R>,
     },
     Done(Terminal),
     /// An instrument wire op (raw send / burst / pulse) finished; `tick` is
@@ -222,6 +228,44 @@ pub enum Event<'a> {
     WireDone {
         tick: u32,
     },
+}
+
+// By hand: a derive would ask `R: Debug` of every provider.
+impl<R: RxRing> core::fmt::Debug for Event<'_, R> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Event::Status {
+                slot,
+                id,
+                inst,
+                payload,
+            } => f
+                .debug_struct("Status")
+                .field("slot", slot)
+                .field("id", id)
+                .field("inst", inst)
+                .field("payload", payload)
+                .finish(),
+            Event::TbFrame {
+                slot,
+                cmd,
+                status,
+                addr,
+                flags,
+                data,
+            } => f
+                .debug_struct("TbFrame")
+                .field("slot", slot)
+                .field("cmd", cmd)
+                .field("status", status)
+                .field("addr", addr)
+                .field("flags", flags)
+                .field("data", data)
+                .finish(),
+            Event::Done(t) => f.debug_tuple("Done").field(t).finish(),
+            Event::WireDone { tick } => f.debug_struct("WireDone").field("tick", tick).finish(),
+        }
+    }
 }
 
 enum State {
@@ -795,7 +839,7 @@ impl<P: Providers> BusController<P> {
 
     /// Advance the engine from ring + clock state; at most one event per
     /// call, so callers loop until `None`. Callable at any frequency.
-    pub fn poll(&mut self) -> Option<Event<'_>> {
+    pub fn poll(&mut self) -> Option<Event<'_, P::Ring>> {
         if let Some(done) = self.pending_done.take() {
             return Some(Event::Done(done));
         }
@@ -831,7 +875,7 @@ impl<P: Providers> BusController<P> {
         self.pending_done.take().map(Event::Done)
     }
 
-    fn poll_await(&mut self, now: u32, a: Await) -> Option<Event<'_>> {
+    fn poll_await(&mut self, now: u32, a: Await) -> Option<Event<'_, P::Ring>> {
         let mut emit = None;
         loop {
             let marked = self.ring.marked();
@@ -860,11 +904,12 @@ impl<P: Providers> BusController<P> {
             }
         }
         if let Some(f) = emit {
+            let len = f.payload.len() as u16;
             return Some(Event::Status {
                 slot: self.got.wrapping_sub(1),
                 id: f.id,
                 inst: f.inst,
-                payload: f.payload,
+                payload: self.payload(f.at, Header::SIZE, len),
             });
         }
         self.await_quiet(now, a);
@@ -946,7 +991,7 @@ impl<P: Providers> BusController<P> {
 
     /// The tinyboot await: one fixed window, never re-armed by frames,
     /// garble or byte progress (adapter-protocol sec 8.1).
-    fn poll_tb_await(&mut self, now: u32, collect: bool) -> Option<Event<'_>> {
+    fn poll_tb_await(&mut self, now: u32, collect: bool) -> Option<Event<'_, P::Ring>> {
         let mut emit = None;
         loop {
             let written = self.ring.written();
@@ -977,13 +1022,14 @@ impl<P: Providers> BusController<P> {
             }
         }
         if let Some(f) = emit {
+            let len = f.data.len() as u16;
             return Some(Event::TbFrame {
                 slot: self.got.wrapping_sub(1),
                 cmd: f.cmd,
                 status: f.status,
                 addr: f.addr,
                 flags: f.flags,
-                data: f.data,
+                data: self.payload(f.at, tb_framer::HEADER, len),
             });
         }
         if tick_reached(now, self.deadline_at) {
@@ -997,6 +1043,17 @@ impl<P: Providers> BusController<P> {
             self.finish(outcome);
         }
         self.pending_done.take().map(Event::Done)
+    }
+
+    /// The handle of a reply payload `skip` bytes into the frame at `at`. A
+    /// lost copy counts in the evidence the command's terminal carries:
+    /// already frozen when the reply ended the command.
+    fn payload(&mut self, at: u32, skip: usize, len: u16) -> Payload<'_, P::Ring> {
+        let laps = match &mut self.pending_done {
+            Some(t) => &mut t.evidence.laps,
+            None => &mut self.evidence.laps,
+        };
+        Payload::new(&self.ring, laps, at, skip as u8, len)
     }
 
     /// `left` ring bytes no verdict consumed by terminal time: evidence,

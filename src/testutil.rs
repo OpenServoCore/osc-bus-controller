@@ -35,6 +35,8 @@ struct RingState {
     marked: Cell<u32>,
     /// The receiver is on. A [`FakeWire`] built over the ring switches it.
     receiving: Cell<bool>,
+    /// Reads of the count still to pass before a lap lands.
+    lap_after: Cell<Option<u32>>,
 }
 
 /// Counted RX ring the test feeds like the wire would. Bytes and breaks
@@ -50,7 +52,15 @@ impl FakeRing {
             marks: Box::into_raw(Box::new([0; MARKS_LEN])),
             marked: Cell::new(0),
             receiving: Cell::new(true),
+            lap_after: Cell::new(None),
         }))
+    }
+
+    /// One ring of `0xEE` lands just before the read of the count that
+    /// follows the next `reads` reads: the DMA writing while the main loop
+    /// works between two of its reads.
+    pub fn lap_after_reads(&self, reads: u32) {
+        self.0.lap_after.set(Some(reads));
     }
 
     /// A break plus the bytes behind it: `bytes[0]` is the break's ring
@@ -103,6 +113,14 @@ impl traits::RxRing for FakeRing {
     }
 
     fn written(&self) -> u32 {
+        match self.0.lap_after.get() {
+            Some(0) => {
+                self.0.lap_after.set(None);
+                self.feed(&[0xEE; RING_LEN]);
+            }
+            Some(n) => self.0.lap_after.set(Some(n - 1)),
+            None => {}
+        }
         self.0.written.get()
     }
 
