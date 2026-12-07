@@ -7,8 +7,8 @@
 //! reject each other as Busy through the same State machine.
 
 use crate::traits::{
-    AfterSend, Deadline, FrameStore, InstrumentProviders, Providers, REQUEST_BUFFER_LEN, TxWire,
-    UsartBaud, tick_reached,
+    AfterSend, Deadline, FrameStore, InstrumentProviders, Providers, TxWire, UsartBaud,
+    tick_reached,
 };
 
 use super::shape::InvalidReason;
@@ -92,7 +92,7 @@ impl<P: InstrumentProviders> BusController<P> {
     }
 
     fn in_store(span: Span) -> Result<(), SubmitError> {
-        if span.end() > REQUEST_BUFFER_LEN {
+        if span.end() > <P::Store as FrameStore>::LEN {
             return Err(SubmitError::Invalid(InvalidReason::TooLong));
         }
         Ok(())

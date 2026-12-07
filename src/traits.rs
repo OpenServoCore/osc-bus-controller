@@ -12,10 +12,6 @@ use core::ops::Range;
 use dma_buffers::ring::{Ring, RingArray};
 use osc_servo_abi::baud::BaudRate;
 
-/// Bytes of the [`FrameStore`]: the buffer requests are received into and
-/// frames are sent from.
-pub const REQUEST_BUFFER_LEN: usize = 2048;
-
 /// Counted circular RX DMA ring, armed once, plus the break marks: every
 /// received break, at the `written` count of its `0x00` ring byte, in a
 /// second counted circular buffer. Contract: neither ever contains the
@@ -129,11 +125,15 @@ pub trait TxWire {
 }
 
 /// The bytes a frame is sent from: the request buffer the requests are
-/// received into, word-aligned, [`REQUEST_BUFFER_LEN`] bytes. The engine
+/// received into, word-aligned, [`LEN`](Self::LEN) bytes. The engine
 /// writes a frame's header and CRC around a payload that is already in
 /// place and hands the frame to [`TxWire::send`], so an adapter's provider
 /// binds the same memory its USB endpoints write OUT packets into.
 pub trait FrameStore {
+    /// The store's length in bytes. The engine sends no frame past it, and
+    /// checks at build time that it holds the largest frame, 264 bytes.
+    const LEN: usize;
+
     /// Returns the store's bytes at `range`, and no byte outside it. The
     /// engine asks only for bytes it owns: a request the server handed it,
     /// or the frame it still sends from. A slice the engine holds in an

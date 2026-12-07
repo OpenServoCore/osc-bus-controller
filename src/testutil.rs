@@ -19,9 +19,12 @@ use crate::command::Command;
 #[cfg(feature = "instrument")]
 use crate::engine::Span;
 use crate::engine::{BusController, SubmitError, stage};
-use crate::traits::{self, REQUEST_BUFFER_LEN};
+use crate::traits;
 
 pub const RING_LEN: usize = 512;
+/// The length of a [`FakeStore`], as large as the request buffer of the
+/// adapter.
+pub const STORE_LEN: usize = 2048;
 pub const MARKS_LEN: usize = 64;
 
 type RingBytes = [u8; RING_LEN];
@@ -192,7 +195,7 @@ pub enum WireOp {
 
 /// The request buffer, word-aligned as the controller's DMA requires.
 #[repr(align(4))]
-struct RequestBuffer([u8; REQUEST_BUFFER_LEN]);
+struct RequestBuffer([u8; STORE_LEN]);
 
 struct StoreState {
     bytes: UnsafeCell<RequestBuffer>,
@@ -212,7 +215,7 @@ pub struct FakeStore(Rc<StoreState>);
 impl FakeStore {
     pub fn new() -> Self {
         FakeStore(Rc::new(StoreState {
-            bytes: UnsafeCell::new(RequestBuffer([0; REQUEST_BUFFER_LEN])),
+            bytes: UnsafeCell::new(RequestBuffer([0; STORE_LEN])),
             in_flight: RefCell::new(None),
             held: RefCell::new(None),
         }))
@@ -228,7 +231,7 @@ impl FakeStore {
     /// provider builds them, so a slice covers only the bytes asked for.
     #[allow(clippy::mut_from_ref)]
     fn slice(&self, range: Range<usize>) -> &mut [u8] {
-        assert!(range.start <= range.end && range.end <= REQUEST_BUFFER_LEN);
+        assert!(range.start <= range.end && range.end <= STORE_LEN);
         // SAFETY: in bounds by the assert. Test-only, single-threaded: each
         // caller asks for bytes no other live slice covers.
         unsafe { std::slice::from_raw_parts_mut(self.base().add(range.start), range.len()) }
@@ -289,6 +292,8 @@ impl FakeStore {
 }
 
 impl traits::FrameStore for FakeStore {
+    const LEN: usize = STORE_LEN;
+
     fn bytes(&mut self, range: Range<usize>) -> &mut [u8] {
         self.slice(range)
     }
@@ -359,7 +364,7 @@ impl traits::TxWire for FakeWire {
         self.after.set(Some(after));
         let at = (span.as_ptr() as usize).wrapping_sub(self.store.base() as usize);
         assert!(
-            at + span.len() <= REQUEST_BUFFER_LEN,
+            at + span.len() <= STORE_LEN,
             "a span outside the frame store"
         );
         *self.store.0.in_flight.borrow_mut() = Some((at, span.to_vec()));
@@ -440,7 +445,7 @@ impl<const T: u32> traits::InstrumentProviders for TestProviders<T> {
 fn stage_at<const T: u32>(bus: &BusController<TestProviders<T>>) -> usize {
     const AT: usize = 16;
     match bus.held() {
-        Some(h) if h.at < REQUEST_BUFFER_LEN / 2 => REQUEST_BUFFER_LEN / 2 + AT,
+        Some(h) if h.at < STORE_LEN / 2 => STORE_LEN / 2 + AT,
         _ => AT,
     }
 }

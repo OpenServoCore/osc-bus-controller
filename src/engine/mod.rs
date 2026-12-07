@@ -31,8 +31,7 @@ use core::ops::Range;
 
 use crate::command::{Command, Outcome, TbExpect};
 use crate::traits::{
-    AfterSend, Deadline, FrameStore, Providers, REQUEST_BUFFER_LEN, RxRing, TxWire, UsartBaud,
-    tick_reached,
+    AfterSend, Deadline, FrameStore, Providers, RxRing, TxWire, UsartBaud, tick_reached,
 };
 
 /// The instrument side door; a same-shaped no-op without `instrument`.
@@ -125,7 +124,7 @@ pub fn stage<P: Providers>(
             at,
             len: bytes.len(),
         };
-        if span.end() <= REQUEST_BUFFER_LEN {
+        if span.end() <= <P::Store as FrameStore>::LEN {
             bus.store.bytes(at..span.end()).copy_from_slice(bytes);
         }
         span
@@ -454,6 +453,8 @@ pub struct BusController<P: Providers> {
 }
 
 impl<P: Providers> BusController<P> {
+    const STORE_LEN: usize = <P::Store as FrameStore>::LEN;
+
     /// `rate` is the UART's current rate as the provider configured it.
     pub fn new(
         ring: P::Ring,
@@ -471,6 +472,10 @@ impl<P: Providers> BusController<P> {
             assert!(
                 <RxBytes<P> as RingArray>::LEN > wire::MAX_FRAME,
                 "the RX byte ring must be longer than the largest frame, 258 bytes"
+            );
+            assert!(
+                Self::STORE_LEN >= TB_HEAD + MAX_TB_PAYLOAD + 2,
+                "the frame store must hold the largest frame, 264 bytes"
             );
         }
         Self {
@@ -675,7 +680,7 @@ impl<P: Providers> BusController<P> {
         payload: Span,
         stream_window_us: Option<u32>,
     ) -> Result<(), SubmitError> {
-        if payload.at < OSC_HEAD || payload.end() > REQUEST_BUFFER_LEN - 2 {
+        if payload.at < OSC_HEAD || payload.end() > Self::STORE_LEN - 2 {
             return Err(SubmitError::Invalid(InvalidReason::TooLong));
         }
         let at = payload.at - OSC_HEAD;
@@ -728,7 +733,7 @@ impl<P: Providers> BusController<P> {
             return Err(SubmitError::Invalid(InvalidReason::BadPayload));
         }
         let window = Self::window_ticks(window_us)?;
-        if data.at < TB_HEAD || data.end() > REQUEST_BUFFER_LEN - 2 {
+        if data.at < TB_HEAD || data.end() > Self::STORE_LEN - 2 {
             return Err(SubmitError::Invalid(InvalidReason::TooLong));
         }
         let at = data.at - TB_HEAD;
