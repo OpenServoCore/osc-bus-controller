@@ -19,7 +19,7 @@ pub mod tb_framer;
 #[cfg(test)]
 mod tests;
 
-use dma_buffers::ring::Region;
+use dma_buffers::ring::{Region, RingArray};
 use osc_protocol::tel;
 use osc_protocol::wire::{self, Id, Inst};
 use osc_servo_abi::baud::BaudRate;
@@ -54,8 +54,10 @@ pub struct Span {
 }
 
 impl Span {
+    /// One past the last byte, or `usize::MAX` for a span that does not
+    /// fit in `usize`.
     pub const fn end(self) -> usize {
-        self.at + self.len
+        self.at.saturating_add(self.len)
     }
 }
 
@@ -100,13 +102,18 @@ pub const TB_HEAD: usize = tb_framer::HEADER;
 /// is not in the store yet (a simulation, a test). `at` is [`TB_HEAD`] or
 /// more, and the bytes from [`TB_HEAD`] ahead of the payload to 2 behind it
 /// hold no frame the engine still sends from ([`BusController::held`]).
+/// A payload that does not fit in the store is not copied, and `submit`
+/// refuses the request.
 pub fn stage<P: Providers>(cmd: Command<'_>, bus: &mut BusController<P>, at: usize) -> Request {
     let mut put = |bytes: &[u8]| {
-        bus.store(at..at + bytes.len()).copy_from_slice(bytes);
-        Span {
+        let span = Span {
             at,
             len: bytes.len(),
+        };
+        if span.end() <= REQUEST_BUFFER_LEN {
+            bus.store(at..span.end()).copy_from_slice(bytes);
         }
+        span
     };
     match cmd {
         Command::Exchange { id, inst, payload } => Request::Exchange {
@@ -328,6 +335,9 @@ pub const CHAIN_READY_LAG_US: u32 = 5_000;
 /// The slowest rate the engine times, the tinyboot catalog's floor; below
 /// it the byte-time arithmetic leaves u32.
 pub const MIN_BPS: u32 = 9_600;
+/// The fastest tick the engine times: a byte-time in ticks is computed in
+/// u32 as `TICKS_PER_US * 10_000_000 / bps`.
+const MAX_TICKS_PER_US: u32 = u32::MAX / (wire::CHAR_BIT_TIMES * 1_000_000);
 /// Largest tinyboot data the engine sends or accepts, as large as the
 /// largest osc payload.
 pub const MAX_TB_PAYLOAD: usize = wire::MAX_PAYLOAD as usize;
@@ -394,6 +404,16 @@ impl<P: Providers> BusController<P> {
         store: P::Store,
         rate: BaudRate,
     ) -> Self {
+        const {
+            assert!(
+                P::Deadline::TICKS_PER_US >= 1 && P::Deadline::TICKS_PER_US <= MAX_TICKS_PER_US,
+                "Deadline::TICKS_PER_US must be from 1 to 429"
+            );
+            assert!(
+                <RxBytes<P> as RingArray>::LEN > wire::MAX_FRAME,
+                "the RX byte ring must be longer than the largest frame, 258 bytes"
+            );
+        }
         Self {
             ring,
             deadline,
@@ -586,7 +606,7 @@ impl<P: Providers> BusController<P> {
         payload: Span,
         stream_window_us: Option<u32>,
     ) -> Result<(), SubmitError> {
-        if payload.at < OSC_HEAD || payload.end() + 2 > REQUEST_BUFFER_LEN {
+        if payload.at < OSC_HEAD || payload.end() > REQUEST_BUFFER_LEN - 2 {
             return Err(SubmitError::Invalid(InvalidReason::TooLong));
         }
         let at = payload.at - OSC_HEAD;
@@ -597,6 +617,12 @@ impl<P: Providers> BusController<P> {
         let b = self.store.bytes(at..frame.end());
         let end = OSC_HEAD + payload.len;
         let mut plan = Shape::derive(id, inst, &b[OSC_HEAD..end]).map_err(SubmitError::Invalid)?;
+        // The train's grid cannot be kept with breaks longer than its gap.
+        if let Some((gap_us, _)) = plan.train
+            && (gap_us as u32) < (wire::BREAK_BIT_TIMES * 1_000_000).div_ceil(self.bps)
+        {
+            return Err(SubmitError::Invalid(InvalidReason::BadPayload));
+        }
         if let Some(us) = stream_window_us {
             Self::window_ticks(us)?;
             plan = plan.stream(us).map_err(SubmitError::Invalid)?;
@@ -632,7 +658,7 @@ impl<P: Providers> BusController<P> {
             return Err(SubmitError::Invalid(InvalidReason::BadPayload));
         }
         let window = Self::window_ticks(window_us)?;
-        if data.at < TB_HEAD || data.end() + 2 > REQUEST_BUFFER_LEN {
+        if data.at < TB_HEAD || data.end() > REQUEST_BUFFER_LEN - 2 {
             return Err(SubmitError::Invalid(InvalidReason::TooLong));
         }
         let at = data.at - TB_HEAD;
@@ -1098,7 +1124,7 @@ impl<P: Providers> BusController<P> {
 
     /// Ticks per 10-bit character at the current rate. Exact at the osc
     /// rates, rounded up elsewhere so a quiet or window never shortens;
-    /// `TICKS_PER_US` up to ~420 stays inside u32.
+    /// inside u32 for every `TICKS_PER_US` that `new` accepts.
     fn byte_ticks(&self) -> u32 {
         (P::Deadline::TICKS_PER_US * wire::CHAR_BIT_TIMES * 1_000_000).div_ceil(self.bps)
     }

@@ -27,8 +27,8 @@ pub const DRAIN_MAX: usize = 64;
 /// assumes it); a mark is published only after its byte has landed, so a
 /// reader that loads `marked` before `written` never sees a mark past
 /// `written`. Both lengths are powers of two, which [`RingArray`] checks at
-/// build time. The byte ring exceeds the largest legal frame (258) with
-/// polling margin.
+/// build time. The byte ring is longer than the largest legal frame (258
+/// bytes), which the engine checks at build time, with polling margin.
 ///
 /// A port places every received break in the byte stream exactly, to the
 /// byte (protocol sec 3.4, sec 7). A receiver that reports a break only as
@@ -58,9 +58,9 @@ pub trait RxRing {
 ///
 /// A port supplies two things:
 ///
-/// - A whole number of ticks per microsecond, `TICKS_PER_US`. The engine
-///   turns every time it keeps in microseconds into ticks by multiplying
-///   by it.
+/// - A whole number of ticks per microsecond, `TICKS_PER_US`, from 1 to
+///   429. The engine turns every time it keeps in microseconds into ticks
+///   by multiplying by it, and checks the range at build time.
 /// - A free-running `u32` count over the full range, wrapping from
 ///   `u32::MAX` to 0. Ticks are compared by wrapping difference
 ///   ([`tick_reached`]), so a narrower hardware counter is extended to 32

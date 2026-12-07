@@ -743,6 +743,79 @@ fn a_cal_of_255_gaps_sends_256_train_breaks<const T: u32>() {
 }
 at_both_rates!(a_cal_of_255_gaps_sends_256_train_breaks);
 
+fn cal<const T: u32>(r: &mut Rig<T>, gap_us: u16) -> Result<(), SubmitError> {
+    let mut p = [0u8; 8];
+    let n = build::mgmt_cal(&mut p, gap_us, 3).unwrap();
+    r.bus.submit_cmd(Command::Exchange {
+        id: Id::BROADCAST,
+        inst: Inst::instruction(Opcode::Mgmt, 0),
+        payload: &p[..n],
+    })
+}
+
+fn a_cal_gap_shorter_than_a_break_is_refused<const T: u32>() {
+    // A break takes 11 bit-times: 11 us at 1M, 95.49 us at 115200.
+    for (bps, limit_us) in [(BaudRate::B1000000.as_hz(), 11), (115_200, 96)] {
+        let mut r = rig_at::<T>();
+        bus_baud(&mut r, bps);
+        assert_eq!(
+            cal(&mut r, limit_us - 1),
+            Err(SubmitError::Invalid(InvalidReason::BadPayload)),
+            "{limit_us} us - 1 at {bps}"
+        );
+        assert!(r.wire.log().is_empty(), "refused before the wire");
+        assert_eq!(cal(&mut r, limit_us), Ok(()), "{limit_us} us at {bps}");
+    }
+}
+at_both_rates!(a_cal_gap_shorter_than_a_break_is_refused);
+
+#[test]
+fn a_span_past_the_frame_store_is_refused() {
+    let mut r = rig();
+    let too_long = Err(SubmitError::Invalid(InvalidReason::TooLong));
+    let write = Command::Exchange {
+        id: Id::new(5),
+        inst: Inst::instruction(Opcode::Write, 0),
+        payload: &[0; 16],
+    };
+    let req = stage(write, &mut r.bus, REQUEST_BUFFER_LEN - 8);
+    assert_eq!(r.bus.submit(req), too_long);
+
+    let past = Span {
+        at: usize::MAX - 1,
+        len: 4,
+    };
+    let (id, inst) = ping(5);
+    let exchange = Request::Exchange {
+        id,
+        inst,
+        payload: past,
+        stream_window_us: None,
+    };
+    assert_eq!(r.bus.submit(exchange), too_long);
+    let tb = Request::TbExchange {
+        cmd: 3,
+        addr: 0,
+        flags: 0,
+        data: past,
+        expect: TbExpect::One,
+        window_us: 1_000,
+    };
+    assert_eq!(r.bus.submit(tb), too_long);
+    assert!(r.wire.log().is_empty(), "refused before the wire");
+    assert!(!r.bus.busy());
+}
+
+#[test]
+fn the_top_tick_rate_times_a_byte_without_overflow() {
+    // 10 bits at 1M take 10 us, which is 4290 ticks at 429 ticks per us;
+    // at 9600 they take 1041.67 us, 446875 ticks.
+    let mut r = rig_at::<429>();
+    assert_eq!(r.bus.byte_ticks(), 4_290);
+    bus_baud(&mut r, MIN_BPS);
+    assert_eq!(r.bus.byte_ticks(), 446_875);
+}
+
 fn a_reply_that_arrives_before_on_tx_complete_completes_the_exchange<const T: u32>() {
     let mut r = rig_at::<T>();
     let (id, inst) = ping(5);
@@ -1719,6 +1792,25 @@ mod wire {
             Err(SubmitError::Invalid(_))
         ));
         assert!(r.wire.log().is_empty(), "nothing reached the wire");
+    }
+
+    #[test]
+    fn a_wire_op_span_past_the_frame_store_is_refused() {
+        let mut r = rig();
+        let too_long = Err(SubmitError::Invalid(InvalidReason::TooLong));
+        for span in [
+            Span { at: 2047, len: 10 },
+            Span {
+                at: usize::MAX - 1,
+                len: 4,
+            },
+        ] {
+            assert_eq!(r.bus.wire_send(span), too_long, "{span:?}");
+            assert_eq!(r.bus.wire_burst(span), too_long, "{span:?}");
+            assert_eq!(r.bus.wire_train(span, 400, 3), too_long, "{span:?}");
+        }
+        assert!(r.wire.log().is_empty(), "nothing reached the wire");
+        assert!(!r.bus.busy());
     }
 
     fn wire_train_paces_breaks_on_the_grid_after_the_announce<const T: u32>() {
