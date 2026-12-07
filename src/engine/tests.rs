@@ -588,6 +588,39 @@ fn cal_train_rides_a_drift_free_grid<const T: u32>() {
 }
 at_both_rates!(cal_train_rides_a_drift_free_grid);
 
+fn a_cal_of_255_gaps_sends_256_train_breaks<const T: u32>() {
+    let mut r = rig_at::<T>();
+    let mut p = [0u8; 8];
+    let n = build::mgmt_cal(&mut p, 400, 255).unwrap();
+    exchange(
+        &mut r,
+        Id::BROADCAST,
+        Inst::instruction(Opcode::Mgmt, 0),
+        &p[..n],
+    );
+
+    // gaps + 1 = 256 breaks (protocol sec 8.3), the last on slot 256 of
+    // the grid.
+    let mut last = 0;
+    for _ in 0..256 {
+        assert!(r.bus.busy(), "the train still owes breaks");
+        last = r.clock.armed().expect("train slot armed");
+        r.bus.on_deadline();
+    }
+    assert_eq!(last, 256 * 400 * T);
+    let breaks = r
+        .wire
+        .log()
+        .iter()
+        .filter(|op| **op == WireOp::Break)
+        .count();
+    assert_eq!(breaks, 257, "announce break + 256 train breaks");
+    assert_eq!(*r.wire.log().last().unwrap(), WireOp::Release);
+    let t = expect_done(&mut r);
+    assert_eq!(t.outcome, Outcome::Sent);
+}
+at_both_rates!(a_cal_of_255_gaps_sends_256_train_breaks);
+
 fn a_reply_that_arrives_before_on_tx_complete_completes_the_exchange<const T: u32>() {
     let mut r = rig_at::<T>();
     let (id, inst) = ping(5);

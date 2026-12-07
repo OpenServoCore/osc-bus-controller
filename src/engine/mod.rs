@@ -223,7 +223,7 @@ enum State {
     Transmitting(Plan),
     /// CAL train: `left` breaks still to send on the `gap`-tick grid.
     Training {
-        left: u8,
+        left: u16,
         gap: u32,
     },
     /// Rescue pulse held dominant until the deadline.
@@ -687,7 +687,7 @@ impl<P: Providers> BusController<P> {
             // draws no reply.
             let gap = gap_us as u32 * P::Deadline::TICKS_PER_US;
             self.state = State::Training {
-                left: gaps + 1,
+                left: gaps as u16 + 1,
                 gap,
             };
             // The grid starts here, at the engine level, so masked main-loop
