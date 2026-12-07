@@ -10,7 +10,8 @@ use osc_servo_abi::baud::BaudRate;
 
 use super::*;
 use crate::testutil::{
-    FakeBaud, FakeDeadline, FakeRing, FakeStore, FakeWire, TestProviders, WireOp, sealed_status,
+    FakeBaud, FakeDeadline, FakeRing, FakeStore, FakeWire, RING_LEN, TestProviders, WireOp,
+    sealed_status,
 };
 
 /// Each named scenario, generic over the fake clock's ticks per us, runs at
@@ -518,7 +519,7 @@ fn pacing_waits_for_ring_silence_and_drops_what_it_heard<const T: u32>() {
     r.bus.on_tx_complete();
     r.ring.frame(&sealed_status(5, ResultCode::Ok, &[1]));
     match r.bus.poll() {
-        Some(Event::Status { payload, .. }) => assert_eq!(payload.segments().0, &[1]),
+        Some(Event::Status { payload, .. }) => assert_eq!(copied(payload), [1]),
         other => panic!("expected Status, got {other:?}"),
     }
     assert_eq!(expect_done(&mut r).evidence.statuses, 1);
@@ -1314,7 +1315,7 @@ fn a_ring_lap_mid_stream_is_counted_not_silent() {
     let mut seqs = Vec::new();
     let t = loop {
         match r.bus.poll() {
-            Some(Event::Status { payload, .. }) => seqs.push(payload.get(0).ok()),
+            Some(Event::Status { payload, .. }) => seqs.push(copied(payload).first().copied()),
             Some(Event::Done(t)) => break t,
             None => panic!("stream never finished"),
             Some(other) => panic!("unexpected {other:?}"),
@@ -1415,7 +1416,7 @@ fn expect_tb_frame<const T: u32>(r: &mut Rig<T>) -> (u8, u8, u8, u32, u8, Vec<u8
             addr,
             flags,
             data,
-        }) => (slot, cmd, status, addr, flags, data.iter().collect()),
+        }) => (slot, cmd, status, addr, flags, copied(data)),
         other => panic!("expected TbFrame, got {other:?}"),
     }
 }
@@ -1726,7 +1727,7 @@ fn osc_and_tinyboot_exchanges_alternate_cleanly() {
         r.ring.frame(&sealed_status(5, ResultCode::Ok, &[data]));
         match r.bus.poll() {
             Some(Event::Status { slot, payload, .. }) => {
-                assert_eq!((slot, payload.segments().0), (0, &[data][..]))
+                assert_eq!((slot, copied(payload)), (0, vec![data]))
             }
             other => panic!("expected Status, got {other:?}"),
         }
@@ -1748,6 +1749,229 @@ fn osc_and_tinyboot_exchanges_alternate_cleanly() {
     assert_eq!((t.evidence.statuses, t.evidence.garble), (1, 0));
 
     osc_round(&mut r, 0x33);
+}
+
+/// The bytes of a payload, copied at once.
+fn copied(payload: Payload<'_, FakeRing>) -> Vec<u8> {
+    let mut buf = vec![0; payload.len()];
+    let n = payload
+        .copy_to(&mut buf)
+        .expect("copied before the ring moves");
+    buf.truncate(n);
+    buf
+}
+
+/// A ping to servo 5, sent and awaiting its reply.
+fn ping_5<const T: u32>(r: &mut Rig<T>) {
+    let (id, inst) = ping(5);
+    exchange(r, id, inst, &[]);
+}
+
+#[test]
+fn a_status_payload_copied_at_once_is_whole() {
+    let mut r = rig();
+    ping_5(&mut r);
+    r.ring
+        .frame(&sealed_status(5, ResultCode::Ok, &[1, 2, 3, 4]));
+    let Some(Event::Status { payload, .. }) = r.bus.poll() else {
+        panic!("expected a status");
+    };
+    let mut buf = [0; 8];
+    assert_eq!(payload.copy_to(&mut buf), Ok(4));
+    assert_eq!(&buf[..4], &[1, 2, 3, 4]);
+    assert_eq!(expect_done(&mut r).evidence.laps, 0);
+}
+
+/// The payload is held while a lap of later bytes lands. The status ended
+/// the command, so its terminal had frozen the evidence before the copy:
+/// the lost payload still counts there.
+#[test]
+fn a_status_payload_held_across_a_lap_is_an_overrun() {
+    let mut r = rig();
+    ping_5(&mut r);
+    r.ring
+        .frame(&sealed_status(5, ResultCode::Ok, &[1, 2, 3, 4]));
+    let Some(Event::Status { payload, .. }) = r.bus.poll() else {
+        panic!("expected a status");
+    };
+    r.ring.feed(&[0xEE; RING_LEN]);
+    assert_eq!(payload.copy_to(&mut [0; 4]), Err(Overrun));
+    let t = expect_done(&mut r);
+    assert_eq!(
+        (t.outcome, t.evidence.statuses, t.evidence.laps),
+        (Outcome::Complete, 1, 1)
+    );
+}
+
+/// One full ring behind the frame start is less than a ring behind the
+/// walk, which already stands past the frame: the chain goes on, and the
+/// handle's count is the only evidence of the lost payload.
+#[test]
+fn an_overrun_counts_in_the_laps_of_a_command_still_open() {
+    let mut r = rig();
+    let mut p = [0u8; 16];
+    let ids = [Id::new(1), Id::new(2)];
+    let n = build::gread_uniform(&mut p, 0x0084, 4, &ids).unwrap();
+    exchange(
+        &mut r,
+        Id::BROADCAST,
+        Inst::instruction(Opcode::Gread, 0),
+        &p[..n],
+    );
+    let first = sealed_status(1, ResultCode::Ok, &[1; 4]);
+    let next = sealed_status(2, ResultCode::Ok, &[2; 4]);
+    r.ring.frame(&first);
+    let Some(Event::Status { payload, .. }) = r.bus.poll() else {
+        panic!("expected the first status");
+    };
+    r.ring
+        .feed(&vec![0xEE; RING_LEN - first.len() - next.len()]);
+    r.ring.frame(&next);
+    assert_eq!(payload.copy_to(&mut [0; 4]), Err(Overrun));
+
+    let Some(Event::Status { id, payload, .. }) = r.bus.poll() else {
+        panic!("expected the second status");
+    };
+    assert_eq!((id, copied(payload)), (Id::new(2), vec![2; 4]));
+    let t = expect_done(&mut r);
+    assert_eq!(
+        (t.outcome, t.evidence.statuses, t.evidence.laps),
+        (Outcome::Complete, 2, 1)
+    );
+}
+
+/// The edge is the reader's: one ring less one byte behind is whole, one
+/// full ring behind is an overrun, because the next byte lands on the
+/// frame's first byte.
+#[test]
+fn the_overrun_edge_is_one_full_ring_behind_the_frame_start() {
+    for (more, want) in [(0, Ok(4)), (1, Err(Overrun))] {
+        let mut r = rig();
+        ping_5(&mut r);
+        let f = sealed_status(5, ResultCode::Ok, &[1, 2, 3, 4]);
+        r.ring.frame(&f);
+        let Some(Event::Status { payload, .. }) = r.bus.poll() else {
+            panic!("expected a status");
+        };
+        r.ring.feed(&vec![0xEE; RING_LEN - f.len() - 1 + more]);
+        let mut buf = [0; 4];
+        assert_eq!(payload.copy_to(&mut buf), want, "{more} more");
+        if want.is_ok() {
+            assert_eq!(buf, [1, 2, 3, 4]);
+        }
+    }
+}
+
+#[test]
+fn a_payload_that_wraps_the_ring_end_copies_in_order() {
+    let mut r = rig();
+    // Bytes from before the exchange, dropped at its TX: the reply's anchor
+    // lands 6 bytes before the ring end and its payload wraps.
+    r.ring.feed(&[0xEE; RING_LEN - 6]);
+    ping_5(&mut r);
+    r.ring.frame(&sealed_status(
+        5,
+        ResultCode::Ok,
+        &[10, 11, 12, 13, 14, 15, 16, 17],
+    ));
+    let Some(Event::Status { payload, .. }) = r.bus.poll() else {
+        panic!("expected a status");
+    };
+    assert_eq!(copied(payload), [10, 11, 12, 13, 14, 15, 16, 17]);
+}
+
+#[test]
+fn a_short_destination_takes_the_first_bytes() {
+    let mut r = rig();
+    ping_5(&mut r);
+    r.ring
+        .frame(&sealed_status(5, ResultCode::Ok, &[1, 2, 3, 4]));
+    let Some(Event::Status { payload, .. }) = r.bus.poll() else {
+        panic!("expected a status");
+    };
+    let mut buf = [0; 2];
+    assert_eq!((payload.len(), payload.copy_to(&mut buf)), (4, Ok(2)));
+    assert_eq!(buf, [1, 2]);
+}
+
+#[test]
+fn an_empty_payload_is_checked_too() {
+    for (lap, want) in [(0, Ok(0)), (RING_LEN, Err(Overrun))] {
+        let mut r = rig();
+        ping_5(&mut r);
+        r.ring.frame(&sealed_status(5, ResultCode::Ok, &[]));
+        let Some(Event::Status { payload, .. }) = r.bus.poll() else {
+            panic!("expected a status");
+        };
+        assert!(payload.is_empty());
+        r.ring.feed(&vec![0xEE; lap]);
+        assert_eq!(payload.copy_to(&mut []), want, "{lap} bytes later");
+    }
+}
+
+#[test]
+fn a_tinyboot_reply_held_across_a_lap_is_an_overrun() {
+    let mut r = rig();
+    tb_exchange(&mut r, TbExpect::One, 5_000);
+    r.ring.feed(&tb_reply(3, &[0x22, 0x33]));
+    let Some(Event::TbFrame { data, .. }) = r.bus.poll() else {
+        panic!("expected a tinyboot reply");
+    };
+    assert_eq!(data.len(), 2);
+    r.ring.feed(&[0xEE; RING_LEN]);
+    assert_eq!(data.copy_to(&mut [0; 2]), Err(Overrun));
+    let t = expect_done(&mut r);
+    assert_eq!((t.outcome, t.evidence.laps), (Outcome::Complete, 1));
+}
+
+/// A caller that builds a record, `id inst payload`, for each status: the
+/// payload goes from the ring into the record once, and an overrun builds
+/// nothing. `stall` runs between the poll and the copy.
+fn pump_one(bus: &mut BusController<TestProviders>, out: &mut [u8], stall: impl FnOnce()) -> usize {
+    match bus.poll() {
+        Some(Event::Status {
+            id, inst, payload, ..
+        }) => {
+            stall();
+            let n = payload.len();
+            let Some(room) = out.get_mut(2..2 + n) else {
+                return 0;
+            };
+            if payload.copy_to(room).is_err() {
+                return 0;
+            }
+            out[..2].copy_from_slice(&[id.as_byte(), inst.as_byte()]);
+            2 + n
+        }
+        _ => 0,
+    }
+}
+
+#[test]
+fn a_pump_copies_each_payload_once_and_builds_nothing_on_an_overrun() {
+    let mut r = rig();
+    let mut p = [0u8; 16];
+    let ids = [Id::new(1), Id::new(2), Id::new(3)];
+    let n = build::gread_uniform(&mut p, 0x0084, 4, &ids).unwrap();
+    exchange(
+        &mut r,
+        Id::BROADCAST,
+        Inst::instruction(Opcode::Gread, 0),
+        &p[..n],
+    );
+    let mut out = [0u8; 32];
+    r.ring
+        .frame(&sealed_status(1, ResultCode::Ok, &[1, 2, 3, 4]));
+    let n = pump_one(&mut r.bus, &mut out, || {});
+    let ok = Inst::status(ResultCode::Ok, false).as_byte();
+    assert_eq!(&out[..n], &[1, ok, 1, 2, 3, 4]);
+
+    r.ring.frame(&sealed_status(2, ResultCode::Ok, &[9, 9]));
+    let lap = r.ring.clone();
+    assert_eq!(
+        pump_one(&mut r.bus, &mut out, || lap.feed(&[0xEE; RING_LEN])),
+        0
+    );
 }
 
 #[cfg(feature = "bench")]

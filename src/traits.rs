@@ -45,6 +45,10 @@ pub trait RxRing {
     /// writes the ring folds the DMA position with
     /// [`WriteCount::update`](dma_buffers::ring::WriteCount::update), so no
     /// read of the bytes moves ahead of the read of the position.
+    ///
+    /// The count is exact at every call: the provider folds the DMA position
+    /// at least once per ring time, from a context the main loop cannot
+    /// stall. A reply payload's overrun check rests on it.
     fn written(&self) -> u32;
     fn marks(&self) -> Ring<Self::Marks>;
     /// Marks ever published, wrapping, indexed like [`written`](Self::written).

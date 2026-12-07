@@ -57,7 +57,8 @@ fn ping<P: Providers>(bus: &mut BusController<P>, id: u8) -> Outcome {
         match bus.poll() {
             Some(Event::Status { payload, .. }) => {
                 // A reply. A group read or a broadcast draws several.
-                let _ = payload;
+                let mut buf = [0; 252];
+                let _ = payload.copy_to(&mut buf);
             }
             Some(Event::Done(terminal)) => return terminal.outcome,
             _ => {} // `None` while the exchange is still on the wire.
@@ -80,6 +81,8 @@ fn ping<P: Providers>(bus: &mut BusController<P>, id: u8) -> Outcome {
 **One command at a time.** The engine holds one outstanding command. `submit` returns `SubmitError::Busy` until the last event of the previous command has been read, so a caller polls until `Event::Done` before it submits again. `submit` also refuses a command the protocol does not allow, such as a bad id or a payload that does not fit the instruction, before anything goes on the wire.
 
 **Interrupts and the main loop.** `on_tx_complete` and `on_deadline` run in interrupt context. `poll` and `submit` run in the main loop. All four work on the same engine. The port gives each one exclusive access, for example by masking those two interrupts during each main-loop call on the engine. `poll` returns at most one event per call, and it can be called at any rate. It returns the replies first, then exactly one `Event::Done`. `Event::Done` holds the outcome, the count of clean replies that arrived and the count of garbled bytes that arrived.
+
+**Reply payloads.** A reply's payload stays in the receive ring, which the DMA keeps writing. `Payload::copy_to` copies it out and then checks that the DMA has not reached it. A payload copied too late gives `Overrun`, and the lost frame counts as a lap in the evidence of `Event::Done`. The payload borrows the engine, so the caller copies or drops it before the next call.
 
 **The frame store.** The engine sends each frame from the bytes of its request, where they already are, and writes the header and the CRC around the payload. `stage` copies a command's payload into the store for a caller whose payload is somewhere else. An adapter receives its USB requests straight into the store, so a request is never copied. `BusController::held` names the bytes the engine still sends from, and the caller does not write over them.
 
