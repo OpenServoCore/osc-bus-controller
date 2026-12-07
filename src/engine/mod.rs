@@ -284,8 +284,9 @@ struct Await {
     want: Want,
     /// The window, ticks, before the allowance per chain slot.
     window: u32,
-    /// The allowance per chain slot still owed, ticks (protocol sec 7). 0
-    /// outside a chain.
+    /// The allowance per chain slot still owed, ticks (protocol sec 7): the
+    /// largest of RESPONSE_DEADLINE, the readiness lag and the wire time of
+    /// the largest frame. 0 outside a chain.
     per_slot: u32,
     /// One starve horizon at the await's rate, ticks: the quiet that
     /// garble behind a completing status paces.
@@ -1085,10 +1086,13 @@ impl<P: Providers> BusController<P> {
     /// The await that follows the TX of `shape`. `None` when it owes no
     /// reply.
     fn await_for(&self, shape: &Shape) -> Option<Await> {
+        // A predecessor that breaks and then stalls holds its successor for
+        // the largest frame's wire time plus RESPONSE_DEADLINE (protocol
+        // sec 5): past the readiness lag at slow rates.
         let per_slot = match shape.replies {
-            Replies::Chain(_) => {
-                CHAIN_READY_LAG_US.max(self.response_deadline_us as u32) * P::Deadline::TICKS_PER_US
-            }
+            Replies::Chain(_) => (CHAIN_READY_LAG_US.max(self.response_deadline_us as u32)
+                * P::Deadline::TICKS_PER_US)
+                .max(wire::MAX_FRAME as u32 * self.byte_ticks()),
             _ => 0,
         };
         Some(Await {

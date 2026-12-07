@@ -316,6 +316,92 @@ fn a_chain_waits_out_a_reclaim_behind_silent_slots<const T: u32>() {
 }
 at_both_rates!(a_chain_waits_out_a_reclaim_behind_silent_slots);
 
+/// A full uniform GREAD at 1M, RESPONSE_DEADLINE 1013 us: RESPONSE_DEADLINE
+/// plus 10 reply and 16 margin byte-times of 10 us, plus max(RESPONSE_DEADLINE,
+/// 5 ms) for each of the 248 slots owed (protocol sec 7). A status re-arms
+/// the window for the 247 still owed.
+fn a_full_chain_waits_the_allowance_of_every_owed_slot<const T: u32>() {
+    let mut r = rig_at::<T>();
+    r.bus
+        .submit_cmd(Command::SetResponseDeadline { us: 1_013 })
+        .unwrap();
+    let _ = expect_done(&mut r);
+    let mut p = [0u8; 252];
+    let ids: Vec<Id> = (1..=248).map(Id::new).collect();
+    let n = build::gread_uniform(&mut p, 0x0084, 4, &ids).unwrap();
+    exchange(
+        &mut r,
+        Id::BROADCAST,
+        Inst::instruction(Opcode::Gread, 0),
+        &p[..n],
+    );
+    r.clock.advance(3_000 * T);
+    r.ring.frame(&sealed_status(1, ResultCode::Ok, &[0; 4]));
+    assert_eq!(expect_status(&mut r), (0, Id::new(1)));
+
+    r.clock.advance((1_013 + 26 * 10 + 247 * 5_000) * T - 1);
+    assert!(r.bus.poll().is_none(), "247 slots are still owed");
+    r.clock.advance(1);
+    let t = expect_done(&mut r);
+    assert_eq!(t.outcome, Outcome::Timeout { slot: 1 });
+}
+at_both_rates!(a_full_chain_waits_the_allowance_of_every_owed_slot);
+
+fn a_silent_chain_times_out_after_every_owed_slot<const T: u32>() {
+    let mut r = rig_at::<T>();
+    r.bus
+        .submit_cmd(Command::SetResponseDeadline { us: 1_013 })
+        .unwrap();
+    let _ = expect_done(&mut r);
+    let mut p = [0u8; 252];
+    let ids: Vec<Id> = (1..=248).map(Id::new).collect();
+    let n = build::gread_uniform(&mut p, 0x0084, 4, &ids).unwrap();
+    exchange(
+        &mut r,
+        Id::BROADCAST,
+        Inst::instruction(Opcode::Gread, 0),
+        &p[..n],
+    );
+    r.clock.advance((1_013 + 26 * 10 + 248 * 5_000) * T - 1);
+    assert!(r.bus.poll().is_none(), "248 slots are still owed");
+    r.clock.advance(1);
+    let t = expect_done(&mut r);
+    assert_eq!(t.outcome, Outcome::Timeout { slot: 0 });
+}
+at_both_rates!(a_silent_chain_times_out_after_every_owed_slot);
+
+/// At 115200 a byte-time is 87 ticks (86.8 us rounded up) at 1 tick per us
+/// and 1563 ticks (1562.5 rounded up) at 18, and the largest frame, 258
+/// byte-times, takes 22.4 ms: longer than RESPONSE_DEADLINE (1000 us) and
+/// the 5 ms readiness lag. A predecessor that breaks and then stalls holds
+/// its successor that long plus RESPONSE_DEADLINE (protocol sec 5). The
+/// window of a silent GREAD of 3 slots of 4 bytes is RESPONSE_DEADLINE
+/// plus 10 reply and 16 margin byte-times, plus 258 byte-times per slot
+/// owed: 1000 + 26 x 87 + 3 x 258 x 87 = 70600 ticks at 1, and
+/// 18000 + 26 x 1563 + 3 x 258 x 1563 = 1268400 ticks at 18.
+fn a_chain_at_a_slow_rate_waits_the_largest_frame_per_owed_slot<const T: u32>() {
+    let mut r = rig_at::<T>();
+    bus_baud(&mut r, 115_200);
+    // The rate change paces one starve horizon of 64 byte-times.
+    r.clock.advance(by_rate::<T>(64 * 87, 64 * 1563));
+    assert!(r.bus.poll().is_none());
+    let mut p = [0u8; 16];
+    let ids = [1, 2, 3].map(Id::new);
+    let n = build::gread_uniform(&mut p, 0x0084, 4, &ids).unwrap();
+    exchange(
+        &mut r,
+        Id::BROADCAST,
+        Inst::instruction(Opcode::Gread, 0),
+        &p[..n],
+    );
+    r.clock.advance(by_rate::<T>(70_600, 1_268_400) - 1);
+    assert!(r.bus.poll().is_none(), "3 slots are still owed");
+    r.clock.advance(1);
+    let t = expect_done(&mut r);
+    assert_eq!(t.outcome, Outcome::Timeout { slot: 0 });
+}
+at_both_rates!(a_chain_at_a_slow_rate_waits_the_largest_frame_per_owed_slot);
+
 #[test]
 fn a_long_chain_window_stays_inside_the_tick_horizon() {
     let mut r = rig_at::<429>();
