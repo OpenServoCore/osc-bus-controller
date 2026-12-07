@@ -1002,9 +1002,13 @@ impl<P: Providers> BusController<P> {
         self.state = State::Idle;
     }
 
-    /// One starve horizon of enforced bus silence at the current rate.
+    /// One starve horizon of enforced bus silence at the current rate. A
+    /// quiet already armed to end later, such as a cancel's drain, stands.
     fn pace(&mut self) {
-        self.pace_until = Some(self.deadline.now().wrapping_add(self.horizon()));
+        let end = self.deadline.now().wrapping_add(self.horizon());
+        if self.pace_until.is_none_or(|until| tick_reached(end, until)) {
+            self.pace_until = Some(end);
+        }
         self.quiet_mark = self.ring.written();
     }
 
