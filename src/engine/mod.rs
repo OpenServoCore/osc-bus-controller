@@ -12,10 +12,10 @@
 //! (break placement rides ISR entry); every other transition times off
 //! `now()` in `poll`, so the hardware compare is just a wake.
 
-pub mod framer;
+mod framer;
 mod payload;
-pub mod shape;
-pub mod tb_framer;
+mod shape;
+mod tb_framer;
 
 #[cfg(test)]
 mod tests;
@@ -39,11 +39,11 @@ use crate::traits::{
 #[cfg_attr(not(feature = "bench"), path = "wireop_stub.rs")]
 mod wireop;
 use framer::{Framer, Step};
-use shape::{InvalidReason, Replies, Shape};
+use shape::{Replies, Shape};
 use tb_framer::{TbFramer, TbStep};
 
-pub use framer::Frame;
 pub use payload::{Overrun, Payload};
+pub use shape::InvalidReason;
 
 /// The byte ring and the mark ring of the providers `P`.
 type RxBytes<P> = <<P as Providers>::Ring as RxRing>::Bytes;
