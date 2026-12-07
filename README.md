@@ -91,7 +91,7 @@ fn ping<P: Providers>(bus: &mut BusController<P>, id: u8) -> Outcome {
 
 - The API docs, built with `cargo doc --open` from a project that depends on the crate. They describe every provider contract in full.
 - [OSC protocol specification](https://github.com/OpenServoCore/osc-protocol/blob/main/docs/specification.md): the frames, the reply timing and the reset and calibration signals that the engine keeps to.
-- [OSC adapter link](https://github.com/OpenServoCore/osc-adapter-link/blob/main/docs/osc-adapter-link.md): how a client on a PC sends these commands through the USB adapter (sections 5 to 7).
+- [OSC adapter protocol](https://github.com/OpenServoCore/osc-adapter-protocol/blob/main/docs/specification.md): how a client on a PC sends these commands through the USB adapter (sections 6 to 8).
 - [osc-adapter-core](https://github.com/OpenServoCore/osc-adapter-core) and [osc-adapter-ch32](https://github.com/OpenServoCore/osc-adapter-ch32): the USB adapter firmware built on the engine.
 - [osc-integration](https://github.com/OpenServoCore/osc-integration): the engine run against simulated servos on a desktop computer.
 - [How the repositories fit together](https://github.com/OpenServoCore/.github/blob/main/docs/repositories.md).

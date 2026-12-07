@@ -1,17 +1,18 @@
 //! The bus command vocabulary. It names the commands a bus controller runs
-//! on the servo bus and the outcomes that end them (link sec 5 to 7).
+//! on the servo bus and the outcomes that end them (adapter-protocol sec 6
+//! to 8).
 //!
 //! A host hands the bus controller a [`Command`] and reads the [`Outcome`]
 //! that ends it. Through a USB adapter, a client sends the command as its
-//! request record and reads the outcome from the exchange result that
-//! answers it (`osc_adapter_link::record::ExchangeResult`).
+//! request and reads the outcome from the exchange result that answers it
+//! (`osc_adapter_protocol::result::Exchange`).
 
 use osc_protocol::wire::{Id, Inst};
 
 /// One bus command. Exactly one DONE or ERROR answers it.
 pub enum Command<'a> {
     /// One OSC protocol instruction, any opcode, management included
-    /// (OSC_EXCHANGE without `STREAM`, link sec 6.1). The bus controller
+    /// (OSC_EXCHANGE, adapter-protocol sec 7.1). The bus controller
     /// derives the instruction's shape from `id`, `inst` and `payload`
     /// before anything touches the wire, and collects the replies the shape
     /// owes.
@@ -26,7 +27,7 @@ pub enum Command<'a> {
         payload: &'a [u8],
     },
     /// An exchange whose committed effect arms a servo telemetry burst
-    /// (OSC_EXCHANGE with `STREAM`, link sec 6.1). After the arm's own
+    /// (OSC_STREAM, adapter-protocol sec 7.2). After the arm's own
     /// reply, if any, the bus controller keeps collecting status frames
     /// until one is marked last ([`osc_protocol::tel::stream_last`]).
     ExchangeStream {
@@ -41,26 +42,27 @@ pub enum Command<'a> {
         window_us: u32,
     },
     /// The rescue pulse, a low of at least 1 ms (protocol sec 8.1), then
-    /// the bus at the rescue rate of 500000 in the same command (OSC_RESCUE,
-    /// link sec 6.3). Every servo that saw the pulse is at that rate.
+    /// the bus at the rescue rate of 500000 in the same command
+    /// (OSC_RESCUE, adapter-protocol sec 7.4). Every servo that saw the
+    /// pulse is at that rate.
     Rescue,
-    /// The bus controller's own rate in osc mode (SET_BUS, link sec 5). The
-    /// bus controller accepts the osc rates only. The servos' own rate is
-    /// the host's to change first.
+    /// The bus controller's own rate in osc mode (SET_BUS,
+    /// adapter-protocol sec 6). The bus controller accepts the osc rates
+    /// only. The servos' own rate is the host's to change first.
     BusBaud {
         /// The rate in bits per second.
         bps: u32,
     },
     /// The response deadline the bus controller sizes its reply windows
-    /// from (OSC_DEADLINE, link sec 6.4). It matches the servos'
+    /// from (OSC_DEADLINE, adapter-protocol sec 7.5). It matches the servos'
     /// RESPONSE_DEADLINE register.
     SetResponseDeadline {
         /// The deadline in microseconds.
         us: u16,
     },
-    /// One tinyboot frame, sent with no break (TB_EXCHANGE, link sec 7).
-    /// The bus controller adds the sync word, the request status, the length
-    /// and the CRC, and never reads `cmd`.
+    /// One tinyboot frame, sent with no break (TB_EXCHANGE,
+    /// adapter-protocol sec 8.1). The bus controller adds the sync word,
+    /// the request status, the length and the CRC, and never reads `cmd`.
     TbExchange {
         /// The tinyboot command byte.
         cmd: u8,
@@ -78,7 +80,7 @@ pub enum Command<'a> {
     },
 }
 
-/// The replies a [`Command::TbExchange`] draws (link sec 7).
+/// The replies a [`Command::TbExchange`] draws (adapter-protocol sec 8.1).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum TbExpect {
     /// [`Outcome::Sent`] once the frame has left the wire.
@@ -90,14 +92,15 @@ pub enum TbExpect {
     Collect,
 }
 
-/// How an exchange ended (link sec 6.2).
+/// How an exchange ended (adapter-protocol sec 7.3).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     /// No reply was owed. The exchange completed when the wire was done
     /// (NOREPLY, a silent broadcast, a group write, a CAL train, a rescue
     /// pulse).
     Sent,
-    /// Every owed reply arrived, or a collect went quiet.
+    /// Every owed reply arrived, a collect window ended, or a stream's last
+    /// frame arrived.
     Complete,
     /// A reply never came within its window.
     Timeout {

@@ -1,5 +1,5 @@
 //! Bus controller RX framer for tinyboot frames: a ring walker anchored by
-//! the sync word (link sec 7.1).
+//! the sync word (adapter-protocol sec 8.2).
 //!
 //! tinyboot frames carry no break, so a candidate starts at any `AA 55` at
 //! or past the anchor; the header makes its end computable, `max_data`
@@ -81,7 +81,7 @@ impl<A: RingArray<Item = u8>> TbFramer<A> {
     }
 
     /// Walk one step. `max_data`: frames whose len exceeds it are false
-    /// syncs (link sec 7.1).
+    /// syncs (adapter-protocol sec 8.2).
     pub fn step(&mut self, ring: Ring<A>, written: u32, max_data: u16) -> TbStep {
         let unread = match self.rx.unread(written) {
             Ok(n) => n,

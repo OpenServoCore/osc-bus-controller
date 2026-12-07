@@ -154,8 +154,9 @@ pub trait UsartBaud {
     /// Any rate from [`MIN_BPS`](crate::engine::MIN_BPS) up. The provider
     /// rounds its divisor. Carries the tinyboot catalog rates and the
     /// instrument's off-catalog detunes alike. A rate the divider cannot
-    /// produce is refused and the rate in force stays. The link answers the
-    /// request that asked for it with `BAD_RATE` (link sec 3.2).
+    /// produce is refused and the rate in force stays. The adapter answers
+    /// the request that asked for it with `BAD_RATE` (adapter-protocol
+    /// sec 3.4).
     fn apply_raw(&mut self, bps: u32) -> Result<(), RateRefused>;
 }
 
