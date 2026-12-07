@@ -35,8 +35,8 @@ use crate::traits::{
     tick_reached,
 };
 
-/// The instrument side door; a same-shaped no-op without `bench`.
-#[cfg_attr(not(feature = "bench"), path = "wireop_stub.rs")]
+/// The instrument side door; a same-shaped no-op without `instrument`.
+#[cfg_attr(not(feature = "instrument"), path = "wireop_stub.rs")]
 mod wireop;
 use framer::{Framer, Step};
 use shape::{Replies, Shape};
@@ -235,7 +235,7 @@ pub enum Event<'a, R: RxRing> {
     },
     Done(Terminal),
     /// An instrument wire op (raw send / burst / pulse) finished; `tick` is
-    /// the wire-release moment. Never emitted without `bench`.
+    /// the wire-release moment. Never emitted without `instrument`.
     WireDone {
         tick: u32,
     },
@@ -302,7 +302,7 @@ enum State {
         collect: bool,
     },
     /// An instrument wire op owns the engine.
-    #[cfg_attr(not(feature = "bench"), allow(dead_code))]
+    #[cfg_attr(not(feature = "instrument"), allow(dead_code))]
     Wire(wireop::Phase),
 }
 
@@ -450,7 +450,7 @@ pub struct BusController<P: Providers> {
     last_written: u32,
     evidence: WireEvidence,
     pending_done: Option<Terminal>,
-    wire: wireop::Wire<P>,
+    wire: wireop::Wire,
 }
 
 impl<P: Providers> BusController<P> {

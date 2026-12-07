@@ -7,7 +7,8 @@
 //! reject each other as Busy through the same State machine.
 
 use crate::traits::{
-    AfterSend, Deadline, FrameStore, Providers, REQUEST_BUFFER_LEN, TxWire, UsartBaud, tick_reached,
+    AfterSend, Deadline, FrameStore, InstrumentProviders, Providers, REQUEST_BUFFER_LEN, TxWire,
+    UsartBaud, tick_reached,
 };
 
 use super::shape::InvalidReason;
@@ -35,9 +36,8 @@ pub(super) enum Phase {
     Train { left: u8, gap: u32 },
 }
 
-/// Instrument state the engine carries only under `bench`.
-pub(super) struct Wire<P: Providers> {
-    edges: P::Edges,
+/// Instrument state the engine carries only under `instrument`.
+pub(super) struct Wire {
     /// The op's bytes in the frame store, sent where they are.
     bytes: Span,
     /// Next burst frame's length byte, an offset in the store.
@@ -50,10 +50,9 @@ pub(super) struct Wire<P: Providers> {
     pending_done: Option<u32>,
 }
 
-impl<P: Providers> Wire<P> {
+impl Wire {
     pub(super) fn new() -> Self {
         Self {
-            edges: P::Edges::default(),
             bytes: Span { at: 0, len: 0 },
             cursor: 0,
             mode: Mode::Single,
@@ -78,21 +77,11 @@ impl<P: Providers> Wire<P> {
     }
 }
 
-impl<P: Providers> BusController<P> {
-    /// The instrument's capture organ, served by the adapter protocol (edge
-    /// drains).
-    pub fn edges(&mut self) -> &mut P::Edges {
-        &mut self.wire.edges
-    }
-
-    /// The op's bytes while a frame of them may still be sent.
-    pub(super) fn wire_held(&self, phase: Phase) -> Option<Span> {
-        matches!(phase, Phase::Tx).then_some(self.wire.bytes)
-    }
-
-    /// Current engine tick - the drain reply's unwrap reference.
-    pub fn now(&self) -> u32 {
-        self.deadline.now()
+impl<P: InstrumentProviders> BusController<P> {
+    /// A handle to the instrument's edge capture, served by the adapter
+    /// protocol (edge drains).
+    pub fn edges(&self) -> P::Edges {
+        P::Edges::default()
     }
 
     fn wire_ready(&self) -> Result<(), SubmitError> {
@@ -222,6 +211,18 @@ impl<P: Providers> BusController<P> {
                 .wrapping_add(us as u32 * P::Deadline::TICKS_PER_US),
         );
         Ok(())
+    }
+}
+
+impl<P: Providers> BusController<P> {
+    /// Current engine tick - the drain reply's unwrap reference.
+    pub fn now(&self) -> u32 {
+        self.deadline.now()
+    }
+
+    /// The op's bytes while a frame of them may still be sent.
+    pub(super) fn wire_held(&self, phase: Phase) -> Option<Span> {
+        matches!(phase, Phase::Tx).then_some(self.wire.bytes)
     }
 
     /// TC while `State::Wire`: chain the next burst frame, hand off to the

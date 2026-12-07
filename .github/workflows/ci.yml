@@ -27,10 +27,10 @@ jobs:
         run: cargo clippy --all-targets --all-features -- -D warnings
       - name: cargo test
         run: cargo test
-      - name: cargo test --features bench
-        run: cargo test --features bench
+      - name: cargo test --features instrument
+        run: cargo test --features instrument
       - name: cargo doc
-        run: cargo doc --no-deps --features bench
+        run: cargo doc --no-deps --features instrument
         env:
           RUSTDOCFLAGS: -D warnings
 
@@ -43,7 +43,7 @@ jobs:
         uses: dtolnay/rust-toolchain@1.92
       - uses: Swatinem/rust-cache@v2
       - name: cargo test
-        run: cargo test --features bench
+        run: cargo test --features instrument
 
   miri:
     name: miri
@@ -56,4 +56,4 @@ jobs:
           components: miri
       - uses: Swatinem/rust-cache@v2
       - name: cargo miri test
-        run: cargo +nightly miri test --features bench
+        run: cargo +nightly miri test --features instrument

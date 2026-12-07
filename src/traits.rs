@@ -16,10 +16,6 @@ use osc_servo_abi::baud::BaudRate;
 /// frames are sent from.
 pub const REQUEST_BUFFER_LEN: usize = 2048;
 
-/// Per-polarity entry cap on one edge drain (keeps the result inside the
-/// largest response).
-pub const DRAIN_MAX: usize = 64;
-
 /// Counted circular RX DMA ring, armed once, plus the break marks: every
 /// received break, at the `written` count of its `0x00` ring byte, in a
 /// second counted circular buffer. Contract: neither ever contains the
@@ -185,14 +181,14 @@ pub struct RateRefused;
 /// data-region edges are exact; break edges are not captured faithfully
 /// (phantoms inside the break span, break fall never present), so frames
 /// anchor on their byte-0 start fall and break geometry is law-derived.
-#[cfg(feature = "bench")]
+#[cfg(feature = "instrument")]
 pub trait EdgeCapture {
-    /// Pop up to `max` falling-edge ticks in capture order and append them
-    /// to `out`. The drain stops early when `out` is full.
-    fn drain_falls(&mut self, out: &mut heapless::Vec<u16, DRAIN_MAX>, max: usize);
-    /// Pop up to `max` rising-edge ticks in capture order and append them
-    /// to `out`. The drain stops early when `out` is full.
-    fn drain_rises(&mut self, out: &mut heapless::Vec<u16, DRAIN_MAX>, max: usize);
+    /// Pops falling-edge ticks in capture order into `out`, as many as it
+    /// holds, and returns how many.
+    fn drain_falls(&mut self, out: &mut [u16]) -> usize;
+    /// Pops rising-edge ticks in capture order into `out`, as many as it
+    /// holds, and returns how many.
+    fn drain_rises(&mut self, out: &mut [u16]) -> usize;
     /// A ring lapped undrained captures since the last reset - sticky.
     fn overflow(&self) -> bool;
     /// Drop unread captures and the overflow flag.
@@ -206,9 +202,16 @@ pub trait Providers {
     type Tx: TxWire;
     type Baud: UsartBaud;
     type Store: FrameStore;
-    /// `Default`: the capture organ is a handle to armed-at-boot rings,
-    /// so the engine constructs it rather than threading it through `new`.
-    #[cfg(feature = "bench")]
+}
+
+/// The providers of an engine that also serves the instrument surface: the
+/// raw wire operations and the edge capture. A port that serves none
+/// implements [`Providers`] only, with or without the `instrument` feature.
+#[cfg(feature = "instrument")]
+pub trait InstrumentProviders: Providers {
+    /// `Default`: the capture is a handle to rings armed at boot. The engine
+    /// makes a handle at each [`edges`](crate::engine::BusController::edges)
+    /// call, so every handle reads the same captures.
     type Edges: EdgeCapture + Default;
 }
 
