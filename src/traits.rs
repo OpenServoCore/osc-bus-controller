@@ -164,6 +164,14 @@ pub trait UsartBaud {
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub struct RateRefused;
 
+impl core::fmt::Display for RateRefused {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("the UART divider cannot make the rate")
+    }
+}
+
+impl core::error::Error for RateRefused {}
+
 /// Timestamped wire-edge capture, the adapter-as-instrument organ: both
 /// polarities of every wire transition, hardware-stamped on the `Deadline`
 /// tick domain's low 16 bits, captured continuously from boot (never

@@ -2076,6 +2076,26 @@ fn a_port_without_the_instrument_surface_builds_with_every_feature() {
     assert_eq!(bus.submit(req), Ok(()));
 }
 
+#[test]
+fn a_refusal_says_why() {
+    use std::string::ToString;
+
+    let errors: [&dyn core::error::Error; 3] = [
+        &SubmitError::Busy,
+        &SubmitError::Invalid(InvalidReason::BadId),
+        &crate::traits::RateRefused,
+    ];
+    let said = errors.map(|e| e.to_string());
+    assert_eq!(
+        said,
+        [
+            "a command is outstanding",
+            "invalid command: the id is not a valid target",
+            "the UART divider cannot make the rate",
+        ]
+    );
+}
+
 /// A store shorter than the fakes' own: a range past it is a bug of the
 /// engine.
 struct ShortStore(FakeStore);
