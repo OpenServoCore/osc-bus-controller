@@ -281,7 +281,10 @@ at_both_rates!(chain_timeout_names_the_missing_slot);
 fn a_chain_waits_out_a_reclaim_behind_silent_slots<const T: u32>() {
     let mut r = rig_at::<T>();
     r.bus
-        .submit_cmd(Command::SetResponseDeadline { us: 10_000 })
+        .submit_cmd(Command::SetResponseDeadline {
+            us: 10_000,
+            flash_stall_us: DEFAULT_FLASH_STALL_US,
+        })
         .unwrap();
     let _ = expect_done(&mut r);
     let mut p = [0u8; 16];
@@ -324,7 +327,10 @@ at_both_rates!(a_chain_waits_out_a_reclaim_behind_silent_slots);
 fn a_full_chain_waits_the_allowance_of_every_owed_slot<const T: u32>() {
     let mut r = rig_at::<T>();
     r.bus
-        .submit_cmd(Command::SetResponseDeadline { us: 1_013 })
+        .submit_cmd(Command::SetResponseDeadline {
+            us: 1_013,
+            flash_stall_us: DEFAULT_FLASH_STALL_US,
+        })
         .unwrap();
     let _ = expect_done(&mut r);
     let mut p = [0u8; 252];
@@ -351,7 +357,10 @@ at_both_rates!(a_full_chain_waits_the_allowance_of_every_owed_slot);
 fn a_silent_chain_times_out_after_every_owed_slot<const T: u32>() {
     let mut r = rig_at::<T>();
     r.bus
-        .submit_cmd(Command::SetResponseDeadline { us: 1_013 })
+        .submit_cmd(Command::SetResponseDeadline {
+            us: 1_013,
+            flash_stall_us: DEFAULT_FLASH_STALL_US,
+        })
         .unwrap();
     let _ = expect_done(&mut r);
     let mut p = [0u8; 252];
@@ -407,7 +416,10 @@ at_both_rates!(a_chain_at_a_slow_rate_waits_the_largest_frame_per_owed_slot);
 fn a_long_chain_window_stays_inside_the_tick_horizon() {
     let mut r = rig_at::<429>();
     r.bus
-        .submit_cmd(Command::SetResponseDeadline { us: u16::MAX })
+        .submit_cmd(Command::SetResponseDeadline {
+            us: u16::MAX,
+            flash_stall_us: DEFAULT_FLASH_STALL_US,
+        })
         .unwrap();
     let _ = expect_done(&mut r);
     let mut p = [0u8; 252];
@@ -1185,7 +1197,10 @@ at_both_rates!(byte_time_and_ping_window_by_hand);
 fn response_deadline_setting_stretches_the_window<const T: u32>() {
     let mut r = rig_at::<T>();
     r.bus
-        .submit_cmd(Command::SetResponseDeadline { us: 1_000 })
+        .submit_cmd(Command::SetResponseDeadline {
+            us: 1_000,
+            flash_stall_us: DEFAULT_FLASH_STALL_US,
+        })
         .unwrap();
     let _ = expect_done(&mut r);
 
@@ -2106,6 +2121,61 @@ fn a_port_without_the_instrument_surface_builds_with_every_feature() {
         )
         .unwrap();
     assert_eq!(bus.submit(req), Ok(()));
+}
+
+/// The tick a unicast SAVE's reply window ends at, under `flash_stall_us`.
+fn save_window_end<const T: u32>(flash_stall_us: u32) -> u32 {
+    let mut r = rig_at::<T>();
+    r.bus
+        .submit_cmd(Command::SetResponseDeadline {
+            us: 1_000,
+            flash_stall_us,
+        })
+        .unwrap();
+    let _ = expect_done(&mut r);
+    assert_eq!(r.bus.flash_stall_us(), flash_stall_us);
+    let mut p = [0u8; 8];
+    let n = build::mgmt_save(&mut p).unwrap();
+    exchange(
+        &mut r,
+        Id::new(5),
+        Inst::instruction(Opcode::Mgmt, 0),
+        &p[..n],
+    );
+    let end = r.clock.armed().expect("the reply window is armed");
+    r.clock.advance(end - 1);
+    assert!(r.bus.poll().is_none(), "the window still runs");
+    r.clock.advance(1);
+    assert_eq!(expect_done(&mut r).outcome, Outcome::Timeout { slot: 0 });
+    end
+}
+
+fn a_save_waits_the_stated_flash_stall<const T: u32>() {
+    let default = save_window_end::<T>(DEFAULT_FLASH_STALL_US);
+    assert_eq!(save_window_end::<T>(80_000), default + 30_000 * T);
+    assert_eq!(
+        save_window_end::<T>(0),
+        default - DEFAULT_FLASH_STALL_US * T
+    );
+}
+at_both_rates!(a_save_waits_the_stated_flash_stall);
+
+#[test]
+fn a_flash_stall_past_the_tick_horizon_is_refused_and_changes_nothing() {
+    let mut r = rig();
+    let refused = r.bus.submit_cmd(Command::SetResponseDeadline {
+        us: 1_000,
+        flash_stall_us: u32::MAX / 2 + 1,
+    });
+    assert_eq!(
+        refused,
+        Err(SubmitError::Invalid(InvalidReason::BadPayload))
+    );
+    assert_eq!(
+        (r.bus.response_deadline_us(), r.bus.flash_stall_us()),
+        (DEFAULT_RESPONSE_DEADLINE_US, DEFAULT_FLASH_STALL_US)
+    );
+    assert!(!r.bus.busy());
 }
 
 #[test]
