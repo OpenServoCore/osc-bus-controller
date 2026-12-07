@@ -10,6 +10,8 @@
 use osc_protocol::wire::{Id, Inst};
 
 /// One bus command. Exactly one DONE or ERROR answers it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Command<'a> {
     /// One OSC protocol instruction, any opcode, management included
     /// (OSC_EXCHANGE, adapter-protocol sec 7.1). The bus controller
@@ -82,6 +84,7 @@ pub enum Command<'a> {
 
 /// The replies a [`Command::TbExchange`] draws (adapter-protocol sec 8.1).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TbExpect {
     /// [`Outcome::Sent`] once the frame has left the wire.
     None,
@@ -94,6 +97,7 @@ pub enum TbExpect {
 
 /// How an exchange ended (adapter-protocol sec 7.3).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Outcome {
     /// No reply was owed. The exchange completed when the wire was done
     /// (NOREPLY, a silent broadcast, a group write, a CAL train, a rescue

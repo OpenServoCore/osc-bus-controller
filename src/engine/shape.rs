@@ -15,6 +15,7 @@ use osc_protocol::wire::{self, Id, Inst, MgmtOp, Opcode};
 
 /// Why a submit was refused before reaching the wire.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum InvalidReason {
     /// Not a wire-valid target (`0x00`, `0xFF`, reserved band).
     BadId,
@@ -29,6 +30,20 @@ pub enum InvalidReason {
     /// A rate the [`UsartBaud`](crate::traits::UsartBaud) provider refuses.
     BadRate,
 }
+
+impl core::fmt::Display for InvalidReason {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            InvalidReason::BadId => "the id is not a valid target",
+            InvalidReason::BadInst => "the instruction byte is not an instruction",
+            InvalidReason::BadPayload => "the payload does not fit the instruction",
+            InvalidReason::TooLong => "the payload is past the payload ceiling",
+            InvalidReason::BadRate => "the UART cannot make the rate",
+        })
+    }
+}
+
+impl core::error::Error for InvalidReason {}
 
 /// How many status frames answer the command.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

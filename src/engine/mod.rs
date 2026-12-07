@@ -67,7 +67,8 @@ impl Span {
 /// named by where it is in the frame store. The engine writes the frame's
 /// header in the bytes ahead of the payload ([`OSC_HEAD`] or [`TB_HEAD`] of
 /// them) and the CRC in the two behind it, and sends the frame from there.
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Request {
     /// [`Command::Exchange`], or [`Command::ExchangeStream`] with its
     /// window.
@@ -169,16 +170,30 @@ pub fn stage<P: Providers>(
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SubmitError {
     /// One outstanding command, ever - including an unconsumed terminal.
     Busy,
+    /// Refused before the wire, for the reason given.
     Invalid(InvalidReason),
 }
+
+impl core::fmt::Display for SubmitError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            SubmitError::Busy => f.write_str("a command is outstanding"),
+            SubmitError::Invalid(r) => write!(f, "invalid command: {r}"),
+        }
+    }
+}
+
+impl core::error::Error for SubmitError {}
 
 /// Wire-level evidence gathered over one command, attached to its terminal.
 /// The ENUM walk's collision verdicts (clean / garble / quiet) are client
 /// policy over these counts - the walk never lives in the engine.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct WireEvidence {
     /// CRC-clean status frames delivered (a TEL burst can run to
     /// thousands).
@@ -197,7 +212,8 @@ pub struct WireEvidence {
 /// The one record that closes a command. `tick` is raw engine ticks
 /// (`Deadline::TICKS_PER_US` converts); the adapter protocol advertises the
 /// rate once rather than converting per record.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Terminal {
     pub outcome: Outcome,
     pub tick: u32,
@@ -212,6 +228,7 @@ pub struct Terminal {
 /// frame's header and CRC in the ring too, before the event. A payload copy
 /// that succeeds also proves that those bytes were intact. The event of a
 /// payload that is not copied has no such check.
+#[non_exhaustive]
 pub enum Event<'a, R: RxRing> {
     Status {
         /// GREAD list position; 0 for unicast; arrival order under Collect.
