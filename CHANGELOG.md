@@ -7,7 +7,7 @@ The first release.
 - The bus engine `BusController`, which runs one exchange at a time on the servo bus and keeps its reply windows, pacing gaps, rescue pulse and CAL train timing. It frames replies by the break, and tinyboot replies by their sync word.
 - The bus commands `Command`, `TbExpect` and `Outcome`. `Command::BusBaud` sets the bus controller's own rate.
 - The provider traits the engine runs on: `RxRing`, `Deadline`, `TxWire`, `UsartBaud`, `FrameStore` and, with the `bench` feature, `EdgeCapture`, bundled by `Providers`.
-- The engine sends each frame from the bytes of its request, through a `FrameStore` over the buffer the requests are received into.
+- The engine sends each frame from the bytes of its request, through a `FrameStore` over the buffer the requests are received into. `stage` refuses with `SubmitError::Busy` while the engine is busy, and `BusController::store` refuses a range that shares a byte with the frame the engine still sends from.
 - `TxWire::send` takes an `AfterSend` that asks the provider to turn the receiver back on at transmit-complete, so a reply that starts while the main loop is busy is received in full. A CAL train keeps the receiver off between its breaks.
 - `BusController::new` checks at build time that `Deadline::TICKS_PER_US` is from 1 to 429 and that the RX byte ring is longer than the largest frame, 258 bytes.
 - `UsartBaud::apply_raw` returns a `Result`, so a provider can refuse a rate its divider cannot produce.

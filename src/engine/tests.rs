@@ -865,7 +865,7 @@ fn a_span_past_the_frame_store_is_refused() {
         inst: Inst::instruction(Opcode::Write, 0),
         payload: &[0; 16],
     };
-    let req = stage(write, &mut r.bus, REQUEST_BUFFER_LEN - 8);
+    let req = stage(write, &mut r.bus, REQUEST_BUFFER_LEN - 8).unwrap();
     assert_eq!(r.bus.submit(req), too_long);
 
     let past = Span {
@@ -1751,6 +1751,69 @@ fn osc_and_tinyboot_exchanges_alternate_cleanly() {
     osc_round(&mut r, 0x33);
 }
 
+/// The next command, staged over the frame still on the wire, is refused
+/// before it writes a byte: the wire's check at TC finds the frame as sent.
+#[test]
+fn stage_while_busy_is_refused_and_leaves_the_frame_on_the_wire() {
+    let mut r = rig();
+    let (id, inst) = ping(5);
+    let first = Command::Exchange {
+        id,
+        inst,
+        payload: &[],
+    };
+    let req = stage(first, &mut r.bus, TB_HEAD).unwrap();
+    r.bus.submit(req).unwrap();
+    let held = r.bus.held().expect("frame held");
+    let mut p = [0u8; 8];
+    let n = build::write(&mut p, 0x0180, &[1, 2]).unwrap();
+    let next = Command::Exchange {
+        id: Id::new(9),
+        inst: Inst::instruction(Opcode::Write, 0),
+        payload: &p[..n],
+    };
+    assert_eq!(
+        stage(next, &mut r.bus, held.at).err(),
+        Some(SubmitError::Busy)
+    );
+    r.wire.complete();
+    r.bus.on_tx_complete();
+}
+
+#[test]
+fn store_refuses_the_bytes_of_the_held_frame_only() {
+    let mut r = rig();
+    let (id, inst) = ping(5);
+    r.bus
+        .submit_cmd(Command::Exchange {
+            id,
+            inst,
+            payload: &[],
+        })
+        .unwrap();
+    let held = r.bus.held().expect("frame held");
+    for range in [
+        held.at..held.at + 1,
+        held.end() - 1..held.end() + 4,
+        0..held.end(),
+    ] {
+        assert_eq!(
+            r.bus.store(range.clone()).err(),
+            Some(SubmitError::Busy),
+            "{range:?}"
+        );
+    }
+    assert_eq!(
+        r.bus.store(held.end()..held.end() + 4).map(|b| b.len()),
+        Ok(4)
+    );
+    assert_eq!(r.bus.store(0..held.at).map(|b| b.len()), Ok(held.at));
+    r.wire.complete();
+    r.bus.on_tx_complete();
+    assert_eq!(r.bus.held(), None);
+    assert!(r.bus.store(held.at..held.end()).is_ok(), "released at TC");
+}
+
 /// The bytes of a payload, copied at once.
 fn copied(payload: Payload<'_, FakeRing>) -> Vec<u8> {
     let mut buf = vec![0; payload.len()];
@@ -2267,6 +2330,20 @@ mod wire {
         assert!(r.baud.applied_raw().is_empty());
         r.bus.wire_baud(MIN_BPS).unwrap();
         assert_eq!(r.baud.applied_raw(), vec![MIN_BPS]);
+    }
+
+    #[test]
+    fn store_refuses_the_bytes_of_a_raw_send_until_its_tc() {
+        let mut r = rig();
+        r.bus.wire_send_bytes(&[0x55, 0xAA]).unwrap();
+        let held = r.bus.held().expect("the raw bytes are held");
+        assert_eq!(
+            r.bus.store(held.at..held.end()).err(),
+            Some(SubmitError::Busy)
+        );
+        r.wire.complete();
+        r.bus.on_tx_complete();
+        assert!(r.bus.store(held.at..held.end()).is_ok());
     }
 
     #[test]
