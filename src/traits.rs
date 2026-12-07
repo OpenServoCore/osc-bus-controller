@@ -67,8 +67,17 @@ pub trait RxRing {
 ///   bits in software.
 pub trait Deadline {
     const TICKS_PER_US: u32;
+    /// The free-running tick count, at the moment of the call.
     fn now(&self) -> u32;
+    /// Arms the compare for tick `at`, in place of any target already
+    /// armed. A target at or before [`now`](Self::now) fires at once. A CAL
+    /// break train (protocol sec 8.3) advances only in `on_deadline`, so a
+    /// compare that never fires for a passed target stalls the engine.
+    ///
+    /// An `on_deadline` with no target due changes nothing, except inside a
+    /// break train, where it sends the next break early.
     fn set(&mut self, at: u32);
+    /// Disarms the compare armed by [`set`](Self::set).
     fn cancel(&mut self);
 }
 
@@ -92,6 +101,11 @@ pub trait TxWire {
     fn claim(&mut self);
     /// One law break: a 10-bit `0x00` character (protocol sec 3). Wire
     /// claimed. Never the off-law hardware SBK (~14 bits).
+    ///
+    /// A break raises no completion: only the span of a
+    /// [`send`](Self::send) calls the engine's `on_tx_complete`. The engine
+    /// takes that call as the end of the frame and releases the wire, so a
+    /// completion raised by a break would cut short the frame behind it.
     fn send_break(&mut self);
     /// Stream one span (DMA arm or PIO - provider's choice). The span's
     /// bytes stay unchanged until the wire is released or the next span is
