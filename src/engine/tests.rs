@@ -415,6 +415,67 @@ fn cancel_mid_await_keeps_the_old_reply_window_quiet<const T: u32>() {
 }
 at_both_rates!(cancel_mid_await_keeps_the_old_reply_window_quiet);
 
+fn a_rate_change_after_cancel_keeps_the_old_reply_window_quiet<const T: u32>() {
+    for rate_change in [false, true] {
+        let mut r = rig_at::<T>();
+        let (id, inst) = ping(5);
+        exchange(&mut r, id, inst, &[]);
+        r.bus.cancel();
+        if rate_change {
+            bus_baud(&mut r, BaudRate::B1000000.as_hz());
+        }
+
+        r.wire.clear();
+        r.bus
+            .submit_cmd(Command::Exchange {
+                id,
+                inst,
+                payload: &[],
+            })
+            .unwrap();
+        // The PING window, RESPONSE_DEADLINE (1000 us) plus 10 reply and 16
+        // margin byte-times of 10 us, outlasts the rate change's horizon of
+        // 640 us.
+        r.clock.advance(1_260 * T - 1);
+        assert!(r.bus.poll().is_none());
+        assert!(
+            r.wire.log().is_empty(),
+            "the old reply window is still open (rate change: {rate_change})"
+        );
+        r.clock.advance(1);
+        assert!(r.bus.poll().is_none());
+        assert_eq!(r.wire.log()[0], WireOp::Claim);
+    }
+}
+at_both_rates!(a_rate_change_after_cancel_keeps_the_old_reply_window_quiet);
+
+fn a_rate_change_after_cancel_paces_to_the_later_of_window_and_horizon<const T: u32>() {
+    let mut r = rig_at::<T>();
+    let (id, inst) = ping(5);
+    exchange(&mut r, id, inst, &[]);
+    r.bus.cancel();
+    bus_baud(&mut r, 115_200);
+
+    r.wire.clear();
+    r.bus
+        .submit_cmd(Command::Exchange {
+            id,
+            inst,
+            payload: &[],
+        })
+        .unwrap();
+    // 64 byte-times of 87 ticks at 1 tick per us, of 1563 ticks at 18: past
+    // the old 1260 us window.
+    let horizon = by_rate::<T>(64 * 87, 64 * 1563);
+    r.clock.advance(horizon - 1);
+    assert!(r.bus.poll().is_none());
+    assert!(r.wire.log().is_empty(), "1 tick of the horizon left");
+    r.clock.advance(1);
+    assert!(r.bus.poll().is_none());
+    assert_eq!(r.wire.log()[0], WireOp::Claim);
+}
+at_both_rates!(a_rate_change_after_cancel_paces_to_the_later_of_window_and_horizon);
+
 fn cancel_mid_stream_holds_the_bus_to_the_burst_window<const T: u32>() {
     let mut r = rig_at::<T>();
     arm_stream(&mut r, Id::new(5), 50_000);
